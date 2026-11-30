@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#19211e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icon-192.png">
+<title>Paper Current</title>
+</head>
+<body>
+<div id="app">
+<header class="mast">
+  <div class="brand"><img src="./icon-192.png" alt=""><span>Paper Current</span></div>
+  <button id="gallery" class="quiet">Gallery</button>
+  <div class="document"><button id="title" class="quiet" title="Rename drawing">Untitled drawing</button><span id="save" role="status">Opening…</span></div>
+  <button id="files" class="accent">Export</button>
+</header>
+<main>
+  <section class="studio" aria-label="Drawing workspace">
+    <div class="toolbar">
+      <div class="group" id="brushes" aria-label="Brush presets"></div>
+      <div class="group history"><button id="undo" aria-label="Undo" title="Undo">↶</button><button id="redo" aria-label="Redo" title="Redo">↷</button></div>
+    </div>
+    <div class="toolbar editbar" aria-label="Editing tools">
+      <div class="group">
+        <button id="lasso" aria-pressed="false">Lasso</button>
+        <button id="rectangle" aria-pressed="false">Rectangle</button>
+        <button id="sample" aria-pressed="false">Eyedropper</button>
+        <button id="fill" aria-pressed="false">Fill</button>
+      </div>
+      <button id="rotate-view">Rotate view</button>
+    </div>
+    <div id="selection-tools" hidden aria-label="Transform selection">
+      <label>Scale <input id="transform-scale" type="range" min="25" max="300" value="100"><output id="scale-value">100%</output></label>
+      <label>Angle <input id="transform-angle" type="range" min="-180" max="180" value="0"><output id="angle-value">0°</output></label>
+      <button id="flip-x" aria-pressed="false">Flip horizontal</button>
+      <button id="flip-y" aria-pressed="false">Flip vertical</button>
+      <button id="apply-selection" class="accent">Apply</button>
+      <button id="copy-selection">Copy to layer</button>
+      <button id="cancel-selection">Cancel</button>
+    </div>
+    <div id="stage" aria-label="Drawing canvas"><div id="paper"></div></div>
+    <div class="foot"><button id="fit" title="Fit drawing to view">Fit view</button><span id="zoom"></span><span id="offline" hidden>Offline ready</span><span id="dimensions" class="dimensions">1600 × 1200 px</span><button id="layers-toggle" class="quiet" aria-expanded="true">Layers</button></div>
+  </section>
+  <aside id="inspector" aria-label="Drawing controls">
+    <section class="settings">
+      <h2>Brush settings</h2>
+      <label class="row">Color <input type="color" id="color" value="#282f2a"></label>
+      <div class="swatches" id="swatches" aria-label="Color swatches"></div>
+      <label class="range">Size <output id="size-value"></output><input id="size" type="range" min="1" max="160" value="8"></label>
+      <label class="range">Opacity <output id="opacity-value"></output><input id="opacity" type="range" min="1" max="100" value="100"></label>
+      <label class="range">Stabilization <output id="stability-value"></output><input id="stability" type="range" min="0" max="100" value="0"></label>
+      <label class="range">Pressure curve <output id="pressure-value"></output><input id="pressure" type="range" min="50" max="200" value="100"></label>
+      <div class="row"><button id="save-preset">Save preset</button><button id="presets">Presets</button></div>
+      <button id="save-color">Save current color</button>
+      <div id="custom-swatches" class="swatches" aria-label="Saved colors"></div>
+      <label class="row pencil-only">Pencil only <input id="pencil-only" type="checkbox"></label>
+    </section>
+    <section id="fill-settings" class="settings" hidden>
+      <h2>Fill settings</h2>
+      <label class="range">Tolerance <output id="tolerance-value">24</output><input id="tolerance" type="range" min="0" max="100" value="24"></label>
+      <label class="row">Reference visible layers <input id="fill-reference" type="checkbox" checked></label>
+    </section>
+    <section id="layers-section" class="settings layer-settings">
+      <div class="row"><h2>Layers</h2><button id="add-layer" aria-label="Add layer" title="Add layer">＋</button></div>
+      <ul id="layer-list"></ul>
+      <div class="layer-actions">
+        <button id="layer-up" aria-label="Move layer up" title="Move layer up">↑</button><button id="layer-down" aria-label="Move layer down" title="Move layer down">↓</button><button id="layer-rename">Rename</button><button id="layer-delete">Delete</button>
+      </div>
+      <button id="layer-options">Layer options</button>
+      <label class="range">Layer opacity <output id="layer-opacity-value"></output><input id="layer-opacity" type="range" min="0" max="100" value="100"></label>
+    </section>
+  </aside>
+</main>
+</div>
+<dialog id="dialog"><form method="dialog"><div class="dialog-head"><h2 id="dialog-title"></h2><button value="close" aria-label="Close">✕</button></div></form><div id="dialog-content"></div></dialog>
+<p id="notice" role="alert" hidden></p>
+<input id="import-file" type="file" accept=".paper-current,.json,application/json" hidden>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
