@@ -8,12 +8,15 @@ type PaintPreview = (id:string,canvas:HTMLCanvasElement,tiles:Iterable<Rect>)=>v
 const tileSize = 128;
 const clamp = (value:number,min:number,max:number) => Math.min(max,Math.max(min,value));
 
+type StrokeTile = Rect & {mask?:HTMLCanvasElement};
+
 class Stroke {
   private preview:HTMLCanvasElement;
-  private carried?:number[];
+  private smudgeSample?:HTMLCanvasElement;
+  private smudgeMask?:HTMLCanvasElement;
   private previous:Point;
-  private dirty = new Map<number,Rect & {mask:HTMLCanvasElement}>();
-  private pending = new Set<Rect & {mask:HTMLCanvasElement}>();
+  private dirty = new Map<number,StrokeTile>();
+  private pending = new Set<StrokeTile>();
   private frame = 0;
 
   constructor(private layer:Layer, private settings:Settings, point:Point, private paintPreview:PaintPreview) {
@@ -23,55 +26,96 @@ class Stroke {
     ctx(this.preview).drawImage(layer.canvas,0,0);
     this.preview.style.cssText = layer.canvas.style.cssText;
     layer.canvas.replaceWith(this.preview);
-    this.stamp(point);
-    this.schedule();
+    if (settings.brush !== 'Smudge') {
+      this.stamp(point);
+      this.schedule();
+    }
   }
 
-  private stamp({x,y,p}:Point) {
-    const {brush,size} = this.settings;
+  private tilesAt(x:number,y:number,radius:number) {
     const {width,height} = this.layer.canvas;
-    let {color} = this.settings;
-    const radius = size * (brush === 'Eraser' ? 1 : .28 + .72 * Math.sqrt(p)) / 2;
     const left = Math.max(0,Math.floor(x-radius-1));
     const right = Math.min(width,Math.ceil(x+radius+1));
     const top = Math.max(0,Math.floor(y-radius-1));
     const bottom = Math.min(height,Math.ceil(y+radius+1));
     if (left >= right || top >= bottom) return;
-    let alpha = brush === 'Pencil' ? .15 + .42*p : brush === 'Soft Brush' ? .28 + .38*p : 1;
-    if (brush === 'Smudge') {
-      const sample = ctx(this.layer.canvas).getImageData(clamp(Math.floor(x),0,width-1),clamp(Math.floor(y),0,height-1),1,1).data;
-      if (!this.carried) this.carried = [...sample];
-      const [r,g,b,a] = this.carried;
-      color = `rgba(${r},${g},${b},${a/255})`;
-      this.carried = this.carried.map((channel,i)=>channel*.86+sample[i]*.14);
-      alpha = .24;
-    }
+    const tiles:StrokeTile[]=[];
     for (let ty = Math.floor(top/tileSize); ty <= Math.floor((bottom-1)/tileSize); ty++) {
       for (let tx = Math.floor(left/tileSize); tx <= Math.floor((right-1)/tileSize); tx++) {
         const key = ty * Math.ceil(width/tileSize) + tx;
         let tile = this.dirty.get(key);
         if (!tile) {
-          const w=Math.min(tileSize,width-tx*tileSize), h=Math.min(tileSize,height-ty*tileSize);
-          tile = {x:tx*tileSize,y:ty*tileSize,w,h,mask:makeCanvas(w,h)};
+          tile = {x:tx*tileSize,y:ty*tileSize,w:Math.min(tileSize,width-tx*tileSize),
+            h:Math.min(tileSize,height-ty*tileSize)};
           this.dirty.set(key,tile);
         }
         this.pending.add(tile);
-        const context = ctx(tile.mask);
-        const localX=x-tile.x, localY=y-tile.y;
-        context.globalAlpha = alpha;
-        if (brush === 'Soft Brush' || brush === 'Smudge') {
-          const gradient = context.createRadialGradient(localX,localY,0,localX,localY,radius);
-          gradient.addColorStop(0,color);
-          gradient.addColorStop(1,'transparent');
-          context.fillStyle = gradient;
-        } else {
-          context.fillStyle = color;
-        }
-        context.beginPath();
-        context.arc(localX,localY,radius,0,Math.PI*2);
-        context.fill();
+        tiles.push(tile);
       }
     }
+    return {left,right,top,bottom,tiles};
+  }
+
+  private radius(p:number) {
+    return this.settings.size * (this.settings.brush === 'Eraser' ? 1 : .28 + .72 * Math.sqrt(p)) / 2;
+  }
+
+  private stamp({x,y,p}:Point) {
+    const {brush,color} = this.settings;
+    const radius = this.radius(p);
+    const bounds = this.tilesAt(x,y,radius);
+    if (!bounds) return;
+    const alpha = brush === 'Pencil' ? .15 + .42*p : brush === 'Soft Brush' ? .28 + .38*p : 1;
+    for (const tile of bounds.tiles) {
+      const context = ctx(tile.mask ??= makeCanvas(tile.w,tile.h));
+      const localX=x-tile.x, localY=y-tile.y;
+      context.globalAlpha = alpha;
+      context.fillStyle = color;
+      if (brush === 'Soft Brush') {
+        const gradient = context.createRadialGradient(localX,localY,0,localX,localY,radius);
+        gradient.addColorStop(0,color);
+        gradient.addColorStop(1,'transparent');
+        context.fillStyle = gradient;
+      }
+      context.beginPath();
+      context.arc(localX,localY,radius,0,Math.PI*2);
+      context.fill();
+    }
+  }
+
+  private smudge({x,y,p}:Point,dx:number,dy:number) {
+    const radius = this.radius(p);
+    const bounds = this.tilesAt(x,y,radius);
+    if (!bounds) return;
+    const {left,right,top,bottom} = bounds;
+    const w=right-left, h=bottom-top;
+    const size=Math.ceil(this.settings.size)+4;
+    const sample = ctx(this.smudgeSample ??= makeCanvas(size,size));
+    const mask = ctx(this.smudgeMask ??= makeCanvas(size,size));
+    const preview = ctx(this.preview);
+    sample.globalCompositeOperation='source-over';
+    sample.clearRect(0,0,size,size);
+    sample.drawImage(this.preview,left-dx,top-dy,w,h,0,0,w,h);
+    mask.clearRect(0,0,size,size);
+    const gradient=mask.createRadialGradient(x-left,y-top,0,x-left,y-top,radius);
+    const distance=Math.hypot(dx,dy);
+    const flow=this.settings.opacity*(1-Math.exp(-5*distance/(radius+1)))*(.55+.45*p);
+    gradient.addColorStop(0,`rgba(255,255,255,${flow})`);
+    gradient.addColorStop(.45,`rgba(255,255,255,${flow*.85})`);
+    gradient.addColorStop(1,'transparent');
+    mask.fillStyle=gradient;
+    mask.fillRect(0,0,w,h);
+    sample.globalCompositeOperation='destination-in';
+    sample.drawImage(mask.canvas,0,0);
+    if (this.layer.alphaLock) {
+      preview.globalCompositeOperation='source-atop';
+    } else {
+      // Replace a radial fraction with the shifted pixels in premultiplied RGBA.
+      preview.globalCompositeOperation='destination-out';
+      preview.drawImage(mask.canvas,0,0,w,h,left,top,w,h);
+      preview.globalCompositeOperation='lighter';
+    }
+    preview.drawImage(sample.canvas,0,0,w,h,left,top,w,h);
   }
 
   append(point:Point, final = false) {
@@ -83,7 +127,9 @@ class Stroke {
     const count = Math.ceil(distance / Math.max(.4,this.settings.size*.14));
     for (let i=1;i<=count;i++) {
       const t = i/count;
-      this.stamp({x:start.x+(point.x-start.x)*t,y:start.y+(point.y-start.y)*t,p:start.p+(point.p-start.p)*t});
+      const next={x:start.x+(point.x-start.x)*t,y:start.y+(point.y-start.y)*t,p:start.p+(point.p-start.p)*t};
+      if (this.settings.brush==='Smudge') this.smudge(next,(point.x-start.x)/count,(point.y-start.y)/count);
+      else this.stamp(next);
     }
     this.previous = point;
     this.schedule();
@@ -98,6 +144,7 @@ class Stroke {
     this.frame = 0;
     const preview = ctx(this.preview);
     for (const {x,y,w,h,mask} of this.pending) {
+      if (!mask) continue;
       preview.globalCompositeOperation = 'source-over';
       preview.globalAlpha = 1;
       preview.clearRect(x,y,w,h);
@@ -119,7 +166,15 @@ class Stroke {
       x,y,before:base.getImageData(x,y,w,h),after:ctx(this.preview).getImageData(x,y,w,h),
     })) : [];
     if (!commit) this.paintPreview(this.layer.id,this.layer.canvas,this.dirty.values());
-    for (const {mask} of this.dirty.values()) mask.width=0;
+    for (const {mask} of this.dirty.values()) if (mask) mask.width=0;
+    if (this.smudgeSample) this.smudgeSample.width=0;
+    if (this.smudgeMask) this.smudgeMask.width=0;
+    if (this.settings.brush==='Smudge') {
+      for (let index=tiles.length-1;index>=0;index--) {
+        const {before,after}=tiles[index];
+        if (before.data.every((value,i)=>value===after.data[i])) tiles.splice(index,1);
+      }
+    }
     this.dirty.clear();
     this.pending.clear();
     this.preview.width=0;
