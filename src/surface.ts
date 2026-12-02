@@ -8,7 +8,22 @@ type PaintPreview = (id:string,canvas:HTMLCanvasElement,tiles:Iterable<Rect>)=>v
 const tileSize = 128;
 const clamp = (value:number,min:number,max:number) => Math.min(max,Math.max(min,value));
 
-type StrokeTile = Rect & {mask?:HTMLCanvasElement};
+function rgb(color:string):[number,number,number] {
+  if (color.startsWith('#')) {
+    const hex = Number.parseInt(color.slice(1),16);
+    return [hex >> 16,(hex >> 8) & 255,hex & 255];
+  }
+  const [r,g,b] = color.slice(color.indexOf('(')+1,-1).split(',').map(Number);
+  return [r,g,b];
+}
+
+function transparentColor(color:string) {
+  return `rgba(${rgb(color).join(',')},0)`;
+}
+
+const transparentWhite = transparentColor('rgba(255,255,255,1)');
+
+type StrokeTile = Rect & {mask?:HTMLCanvasElement;coverage?:ImageData};
 
 class Stroke {
   private preview:HTMLCanvasElement;
@@ -18,6 +33,8 @@ class Stroke {
   private dirty = new Map<number,StrokeTile>();
   private pending = new Set<StrokeTile>();
   private frame = 0;
+  private softDistance = 0;
+  private softColor?:[number,number,number];
 
   constructor(private layer:Layer, private settings:Settings, point:Point, private paintPreview:PaintPreview) {
     const {width,height} = layer.canvas;
@@ -27,7 +44,8 @@ class Stroke {
     this.preview.style.cssText = layer.canvas.style.cssText;
     layer.canvas.replaceWith(this.preview);
     if (settings.brush !== 'Smudge') {
-      this.stamp(point);
+      if (settings.brush === 'Soft Brush') this.softStamp(point);
+      else this.stamp(point);
       this.schedule();
     }
   }
@@ -65,22 +83,60 @@ class Stroke {
     const radius = this.radius(p);
     const bounds = this.tilesAt(x,y,radius);
     if (!bounds) return;
-    const alpha = brush === 'Pencil' ? .15 + .42*p : brush === 'Soft Brush' ? .28 + .38*p : 1;
+    const alpha = brush === 'Pencil' ? .15 + .42*p : 1;
     for (const tile of bounds.tiles) {
       const context = ctx(tile.mask ??= makeCanvas(tile.w,tile.h));
       const localX=x-tile.x, localY=y-tile.y;
       context.globalAlpha = alpha;
       context.fillStyle = color;
-      if (brush === 'Soft Brush') {
-        const gradient = context.createRadialGradient(localX,localY,0,localX,localY,radius);
-        gradient.addColorStop(0,color);
-        gradient.addColorStop(1,'transparent');
-        context.fillStyle = gradient;
-      }
       context.beginPath();
       context.arc(localX,localY,radius,0,Math.PI*2);
       context.fill();
     }
+  }
+
+  private get softSpacing() { return Math.max(.4,this.settings.size*.14); }
+
+  private softStamp({x,y,p}:Point) {
+    const radius=this.radius(p);
+    const bounds=this.tilesAt(x,y,radius);
+    if (!bounds) return;
+    const [red,green,blue]=this.softColor ??= rgb(this.settings.color);
+    const flow=2.2+5.8*p;
+    const peak=255*(1-Math.exp(-flow*this.softSpacing/this.settings.size));
+    for (const tile of bounds.tiles) {
+      const mask=ctx(tile.mask ??= makeCanvas(tile.w,tile.h));
+      const data=(tile.coverage ??= mask.createImageData(tile.w,tile.h)).data;
+      const left=Math.max(bounds.left,tile.x), right=Math.min(bounds.right,tile.x+tile.w);
+      const top=Math.max(bounds.top,tile.y), bottom=Math.min(bounds.bottom,tile.y+tile.h);
+      for (let py=top;py<bottom;py++) {
+        const dy=((py+.5-y)/radius)**2;
+        for (let px=left;px<right;px++) {
+          const squared=((px+.5-x)/radius)**2+dy;
+          if (squared>=1) continue;
+          const t=Math.sqrt(squared);
+          // A gently rounded center avoids visible dabs. The outer stops ease to zero alpha.
+          const coverage=t<.45 ? 1-.27*(t/.45)**2 : t<.75 ? .73-(t-.45)*1.8 : (1-t)*.76;
+          const alpha=Math.round(peak*coverage);
+          const i=((py-tile.y)*tile.w+px-tile.x)*4;
+          if (alpha<=data[i+3]) continue;
+          data[i]=red;
+          data[i+1]=green;
+          data[i+2]=blue;
+          data[i+3]=alpha;
+        }
+      }
+    }
+  }
+
+  private appendSoft(start:Point,end:Point,distance:number) {
+    // Keep dab spacing across input events, including coalesced samples.
+    const spacing=this.softSpacing;
+    for (let step=spacing-this.softDistance;step<=distance;step+=spacing) {
+      const t=step/distance;
+      this.softStamp({x:start.x+(end.x-start.x)*t,y:start.y+(end.y-start.y)*t,p:start.p+(end.p-start.p)*t});
+    }
+    this.softDistance=(this.softDistance+distance)%spacing;
   }
 
   private smudge({x,y,p}:Point,dx:number,dy:number) {
@@ -102,7 +158,7 @@ class Stroke {
     const flow=this.settings.opacity*(1-Math.exp(-5*distance/(radius+1)))*(.55+.45*p);
     gradient.addColorStop(0,`rgba(255,255,255,${flow})`);
     gradient.addColorStop(.45,`rgba(255,255,255,${flow*.85})`);
-    gradient.addColorStop(1,'transparent');
+    gradient.addColorStop(1,transparentWhite);
     mask.fillStyle=gradient;
     mask.fillRect(0,0,w,h);
     sample.globalCompositeOperation='destination-in';
@@ -124,6 +180,12 @@ class Stroke {
     point = {x:start.x+(point.x-start.x)*weight,y:start.y+(point.y-start.y)*weight,p:start.p+(point.p-start.p)*weight};
     const distance = Math.hypot(point.x-start.x,point.y-start.y);
     if (distance < .015) return;
+    if (this.settings.brush==='Soft Brush') {
+      this.appendSoft(start,point,distance);
+      this.previous=point;
+      this.schedule();
+      return;
+    }
     const count = Math.ceil(distance / Math.max(.4,this.settings.size*.14));
     for (let i=1;i<=count;i++) {
       const t = i/count;
@@ -143,8 +205,9 @@ class Stroke {
     cancelAnimationFrame(this.frame);
     this.frame = 0;
     const preview = ctx(this.preview);
-    for (const {x,y,w,h,mask} of this.pending) {
+    for (const {x,y,w,h,mask,coverage} of this.pending) {
       if (!mask) continue;
+      if (coverage) ctx(mask).putImageData(coverage,0,0);
       preview.globalCompositeOperation = 'source-over';
       preview.globalAlpha = 1;
       preview.clearRect(x,y,w,h);
@@ -158,7 +221,10 @@ class Stroke {
   }
 
   finish(commit:boolean) {
-    if (commit) this.draw();
+    if (commit) {
+      if (this.settings.brush==='Soft Brush') this.softStamp(this.previous);
+      this.draw();
+    }
     else cancelAnimationFrame(this.frame);
     this.preview.replaceWith(this.layer.canvas);
     const base = ctx(this.layer.canvas);
