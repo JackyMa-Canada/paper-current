@@ -31,10 +31,42 @@ const softStops = [0,.25,.5,.75,1];
 const spacingFor = (settings:Settings) => Math.max(.4,settings.size*.14);
 // Approximate the requested single-pass flow from the coverage of overlapping dabs.
 // The accumulated mask is composited at the brush opacity once per stroke.
-function stampAlpha(flow:number,radius:number,spacing:number) {
+function stampAlpha(flow:number,radius:number,spacing:number,profile:(t:number)=>number = softFalloff) {
   let coverage = 0;
-  for (let k = -Math.floor(radius/spacing); k*spacing < radius; k++) coverage += softFalloff(Math.abs(k*spacing)/radius);
+  for (let k = -Math.floor(radius/spacing); k*spacing < radius; k++) coverage += profile(Math.abs(k*spacing)/radius);
   return clamp(-Math.log(1-clamp(flow,0,.98))/Math.max(1,coverage),0,1);
+}
+const hardProfile = (t:number) => t < 1 ? 1 : 0;
+
+// Paper grain for Pencil: a tileable, fixed-seed value-noise alpha map. Peaks take
+// graphite first; valleys only fill with heavier pressure or repeated strokes.
+const grainSize = 128;
+let grainAlpha:HTMLCanvasElement|undefined;
+function grain() {
+  if (grainAlpha) return grainAlpha;
+  let seed = 0x9e3779b9;
+  const random = () => ((seed = Math.imul(seed ^ seed >>> 15, 0x2c1b3c6d) + 0x6d2b79f5 | 0) >>> 0) / 4294967296;
+  const octave = (cells:number) => {
+    const grid = Array.from({length:cells*cells},random);
+    const at = (x:number,y:number) => grid[((y+cells)%cells)*cells + (x+cells)%cells];
+    const smooth = (t:number) => t*t*(3-2*t);
+    return (x:number,y:number) => {
+      const fx = x/grainSize*cells, fy = y/grainSize*cells, ix = Math.floor(fx), iy = Math.floor(fy);
+      const u = smooth(fx-ix), v = smooth(fy-iy);
+      return (at(ix,iy)*(1-u)+at(ix+1,iy)*u)*(1-v) + (at(ix,iy+1)*(1-u)+at(ix+1,iy+1)*u)*v;
+    };
+  };
+  const coarse = octave(32), fine = octave(64), finest = octave(128);
+  grainAlpha = makeCanvas(grainSize,grainSize);
+  const image = ctx(grainAlpha).createImageData(grainSize,grainSize);
+  for (let y=0;y<grainSize;y++) for (let x=0;x<grainSize;x++) {
+    const n = coarse(x,y)*.25 + fine(x,y)*.35 + finest(x,y)*.4;
+    const i = (y*grainSize+x)*4;
+    image.data.fill(255,i,i+3);
+    image.data[i+3] = 255*clamp((n-.2)*1.8,.15,1);
+  }
+  ctx(grainAlpha).putImageData(image,0,0);
+  return grainAlpha;
 }
 
 const transparentWhite = fadeColor('#ffffff',0);
@@ -45,11 +77,12 @@ export class Stroke {
   private preview:HTMLCanvasElement;
   private smudgeSample?:HTMLCanvasElement;
   private smudgeMask?:HTMLCanvasElement;
+  private grainFill?:CanvasPattern;
   private previous:Point;
   private dirty = new Map<number,StrokeTile>();
   private pending = new Set<StrokeTile>();
   private frame = 0;
-  private softDistance = 0;
+  private paintDistance = 0;
 
   constructor(private layer:Layer, private settings:Settings, point:Point, private paintPreview:PaintPreview) {
     const {width,height} = layer.canvas;
@@ -97,8 +130,11 @@ export class Stroke {
     const radius = this.radius(p);
     const bounds = this.tilesAt(x,y,radius);
     if (!bounds) return;
-    const alpha = brush === 'Pencil' ? .15 + .42*p
-      : brush === 'Soft Brush' ? stampAlpha(.3 + .6*p,radius,spacingFor(this.settings)) : 1;
+    const spacing = spacingFor(this.settings);
+    const alpha = brush === 'Pencil' ? stampAlpha(.25 + .65*p,radius,spacing,hardProfile)
+      : brush === 'Soft Brush' ? stampAlpha(.15 + .4*p,radius,spacing) : 1;
+    const grainPattern = brush === 'Pencil' ? this.grainPattern() : undefined;
+    const solid = brush === 'Pencil' ? stampAlpha(.6*p*p,radius,spacing,hardProfile) : 0;
     const stops = brush === 'Soft Brush' ? softStops.map(stop=>fadeColor(color,softFalloff(stop))) : undefined;
     for (const tile of bounds.tiles) {
       const context = ctx(tile.mask ??= makeCanvas(tile.w,tile.h));
@@ -109,21 +145,46 @@ export class Stroke {
         const gradient = context.createRadialGradient(localX,localY,0,localX,localY,radius);
         softStops.forEach((stop,index)=>gradient.addColorStop(stop,stops[index]));
         context.fillStyle = gradient;
+      } else if (grainPattern) {
+        grainPattern.setTransform(new DOMMatrix([1,0,0,1,-tile.x,-tile.y]));
+        context.fillStyle = grainPattern;
       }
       context.beginPath();
       context.arc(localX,localY,radius,0,Math.PI*2);
       context.fill();
+      if (solid > 0) {
+        context.globalAlpha = solid;
+        context.fillStyle = color;
+        context.fill();
+      }
     }
   }
 
-  private appendSoft(start:Point,end:Point,distance:number) {
+  private grainPattern() {
+    if (!this.grainFill) {
+      const tinted = makeCanvas(grainSize,grainSize);
+      const context = ctx(tinted);
+      context.drawImage(grain(),0,0);
+      context.globalCompositeOperation = 'source-in';
+      context.fillStyle = this.settings.color;
+      context.fillRect(0,0,grainSize,grainSize);
+      this.grainFill = context.createPattern(tinted,'repeat')!;
+    }
+    return this.grainFill;
+  }
+
+  private get usesSpacedDabs() {
+    return this.settings.brush==='Pencil' || this.settings.brush==='Soft Brush';
+  }
+
+  private appendSpaced(start:Point,end:Point,distance:number) {
     // Keep dab spacing across input events, including coalesced samples.
     const spacing=spacingFor(this.settings);
-    for (let step=spacing-this.softDistance;step<=distance;step+=spacing) {
+    for (let step=spacing-this.paintDistance;step<=distance;step+=spacing) {
       const t=step/distance;
       this.stamp({x:start.x+(end.x-start.x)*t,y:start.y+(end.y-start.y)*t,p:start.p+(end.p-start.p)*t});
     }
-    this.softDistance=(this.softDistance+distance)%spacing;
+    this.paintDistance=(this.paintDistance+distance)%spacing;
   }
 
   private smudge({x,y,p}:Point,dx:number,dy:number) {
@@ -167,8 +228,8 @@ export class Stroke {
     point = {x:start.x+(point.x-start.x)*weight,y:start.y+(point.y-start.y)*weight,p:start.p+(point.p-start.p)*weight};
     const distance = Math.hypot(point.x-start.x,point.y-start.y);
     if (distance < .015) return;
-    if (this.settings.brush==='Soft Brush') {
-      this.appendSoft(start,point,distance);
+    if (this.usesSpacedDabs) {
+      this.appendSpaced(start,point,distance);
       this.previous=point;
       this.schedule();
       return;
@@ -208,7 +269,7 @@ export class Stroke {
 
   finish(commit:boolean) {
     if (commit) {
-      if (this.settings.brush==='Soft Brush' && this.softDistance>spacingFor(this.settings)/2) this.stamp(this.previous);
+      if (this.usesSpacedDabs && this.paintDistance>spacingFor(this.settings)/2) this.stamp(this.previous);
       this.draw();
     }
     else cancelAnimationFrame(this.frame);

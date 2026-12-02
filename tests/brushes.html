@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Brush Check</title>
+<style>
+  body{margin:0;padding:16px;font:14px/1.4 system-ui,sans-serif;background:#ddd;color:#111}
+  h1{font-size:18px;margin:0 0 8px} h2{font-size:15px;margin:16px 0 6px}
+  canvas{display:block;max-width:100%;border-radius:6px;background:#fff}
+  #result{font-weight:600;white-space:pre-wrap}
+  button{font:inherit;padding:8px 14px}
+</style>
+</head>
+<body>
+<h1>Brush check</h1>
+<h2>Pressure ramp, light → heavy (dark on paper, white on dark)</h2>
+<canvas id="ramps" width="900" height="640"></canvas>
+<h2>Smudge speed</h2>
+<p>Simulates one second of Apple Pencil input (240 events) on a 1600 × 1200 layer.</p>
+<button id="again">Run again</button>
+<p id="result">Running…</p>
+<canvas id="smudge" width="1600" height="1200" style="width:400px"></canvas>
+<script type="module">
+import {Stroke} from '../src/surface.ts';
+const brushes = ['Pencil','Ink','Soft Brush'];
+const layerOf = canvas => ({id:crypto.randomUUID(), name:'t', visible:true, opacity:1, canvas});
+function draw(layer, brush, color, size, path) {
+  const stroke = new Stroke(layer, {brush, color, size, opacity:1, stability:0, pressure:1}, path[0], ()=>{});
+  for (const point of path.slice(1)) stroke.append(point);
+  stroke.finish(true);
+}
+const wave = (x0,y,n=220) => Array.from({length:n+1},(_,i)=>({x:x0+i*1.8,y:y+Math.sin(i/18)*14,p:.04+.96*i/n}));
+
+// Ramps: left half on white, right half on dark.
+const ramps = document.getElementById('ramps'), r = ramps.getContext('2d');
+r.fillStyle = '#fff'; r.fillRect(0,0,450,640); r.fillStyle = '#1b1d1f'; r.fillRect(450,0,450,640);
+brushes.forEach((brush,row) => {
+  for (const [x0,color] of [[20,'#222222'],[470,'#ffffff']]) {
+    const layer = document.createElement('canvas'); layer.width = 900; layer.height = 640;
+    for (const [k,size] of [[0,10],[1,40]]) draw(layerOf(layer), brush, color, size, wave(x0, 60+row*210+k*90));
+    r.drawImage(layer,0,0);
+  }
+  r.fillStyle = '#c00'; r.font = '15px system-ui'; r.fillText(brush, 20, 22+row*210);
+});
+
+// Smudge benchmark, counting layer readbacks (including Undo snapshots).
+const original = CanvasRenderingContext2D.prototype.getImageData;
+function bench() {
+  const canvas = document.getElementById('smudge'), c = canvas.getContext('2d');
+  c.clearRect(0,0,1600,1200);
+  for (let i=0;i<20;i++) { c.fillStyle = `hsl(${i*18},70%,50%)`; c.fillRect(i*80,0,80,1200); }
+  let reads = 0;
+  CanvasRenderingContext2D.prototype.getImageData = function(...args) { if (this.canvas === canvas) reads++; return original.apply(this,args); };
+  const parent = document.createElement('div'); canvas.replaceWith(parent); parent.append(canvas);
+  const start = performance.now();
+  const stroke = new Stroke(layerOf(canvas), {brush:'Smudge', color:'#000000', size:42, opacity:1}, {x:100,y:600,p:.6}, ()=>{});
+  for (let i=1;i<=240;i++) stroke.append({x:100+i*5,y:600+Math.sin(i/12)*200,p:.6});
+  stroke.finish(true);
+  const ms = performance.now()-start;
+  CanvasRenderingContext2D.prototype.getImageData = original;
+  parent.replaceWith(canvas);
+  document.getElementById('result').textContent = `Smudge: ${ms.toFixed(0)} ms for 240 events, ${reads} layer readbacks (including Undo snapshots)`;
+  document.body.dataset.done = 'yes';
+}
+document.getElementById('again').onclick = bench;
+requestAnimationFrame(bench);
+</script>
+</body>
+</html>
