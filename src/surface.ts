@@ -8,24 +8,40 @@ type PaintPreview = (id:string,canvas:HTMLCanvasElement,tiles:Iterable<Rect>)=>v
 const tileSize = 128;
 const clamp = (value:number,min:number,max:number) => Math.min(max,Math.max(min,value));
 
-function rgb(color:string):[number,number,number] {
-  if (color.startsWith('#')) {
-    const hex = Number.parseInt(color.slice(1),16);
-    return [hex >> 16,(hex >> 8) & 255,hex & 255];
+// Keep RGB constant as gradient coverage fades to zero.
+export function fadeColor(color:string,factor:number) {
+  let rgba = [0,0,0,0];
+  const hex = /^#([0-9a-f]{3,8})$/i.exec(color.trim())?.[1];
+  const fn = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/i.exec(color.trim());
+  if (hex && hex.length !== 5 && hex.length !== 7) {
+    const full = hex.length <= 4 ? [...hex].map(c=>c+c).join('') : hex;
+    rgba = [0,2,4,6].map(i=>i < full.length ? parseInt(full.slice(i,i+2),16) : 255);
+    rgba[3] /= 255;
+  } else if (fn) {
+    const a = fn[4] === undefined ? 1 : fn[4].endsWith('%') ? parseFloat(fn[4])/100 : parseFloat(fn[4]);
+    rgba = [+fn[1],+fn[2],+fn[3],a];
   }
-  const [r,g,b] = color.slice(color.indexOf('(')+1,-1).split(',').map(Number);
-  return [r,g,b];
+  const [r,g,b,a] = rgba;
+  return `rgba(${r},${g},${b},${+(clamp(a,0,1)*factor).toFixed(4)})`;
 }
 
-function transparentColor(color:string) {
-  return `rgba(${rgb(color).join(',')},0)`;
+// Soft stamp falloff (1-t²)²; also used to normalise flow against spacing.
+const softFalloff = (t:number) => t >= 1 ? 0 : (1-t*t)**2;
+const softStops = [0,.25,.5,.75,1];
+const spacingFor = (settings:Settings) => Math.max(.4,settings.size*.14);
+// Approximate the requested single-pass flow from the coverage of overlapping dabs.
+// The accumulated mask is composited at the brush opacity once per stroke.
+function stampAlpha(flow:number,radius:number,spacing:number) {
+  let coverage = 0;
+  for (let k = -Math.floor(radius/spacing); k*spacing < radius; k++) coverage += softFalloff(Math.abs(k*spacing)/radius);
+  return clamp(-Math.log(1-clamp(flow,0,.98))/Math.max(1,coverage),0,1);
 }
 
-const transparentWhite = transparentColor('rgba(255,255,255,1)');
+const transparentWhite = fadeColor('#ffffff',0);
 
-type StrokeTile = Rect & {mask?:HTMLCanvasElement;coverage?:ImageData};
+type StrokeTile = Rect & {mask?:HTMLCanvasElement};
 
-class Stroke {
+export class Stroke {
   private preview:HTMLCanvasElement;
   private smudgeSample?:HTMLCanvasElement;
   private smudgeMask?:HTMLCanvasElement;
@@ -34,7 +50,6 @@ class Stroke {
   private pending = new Set<StrokeTile>();
   private frame = 0;
   private softDistance = 0;
-  private softColor?:[number,number,number];
 
   constructor(private layer:Layer, private settings:Settings, point:Point, private paintPreview:PaintPreview) {
     const {width,height} = layer.canvas;
@@ -44,8 +59,7 @@ class Stroke {
     this.preview.style.cssText = layer.canvas.style.cssText;
     layer.canvas.replaceWith(this.preview);
     if (settings.brush !== 'Smudge') {
-      if (settings.brush === 'Soft Brush') this.softStamp(point);
-      else this.stamp(point);
+      this.stamp(point);
       this.schedule();
     }
   }
@@ -83,58 +97,31 @@ class Stroke {
     const radius = this.radius(p);
     const bounds = this.tilesAt(x,y,radius);
     if (!bounds) return;
-    const alpha = brush === 'Pencil' ? .15 + .42*p : 1;
+    const alpha = brush === 'Pencil' ? .15 + .42*p
+      : brush === 'Soft Brush' ? stampAlpha(.3 + .6*p,radius,spacingFor(this.settings)) : 1;
+    const stops = brush === 'Soft Brush' ? softStops.map(stop=>fadeColor(color,softFalloff(stop))) : undefined;
     for (const tile of bounds.tiles) {
       const context = ctx(tile.mask ??= makeCanvas(tile.w,tile.h));
       const localX=x-tile.x, localY=y-tile.y;
       context.globalAlpha = alpha;
       context.fillStyle = color;
+      if (stops) {
+        const gradient = context.createRadialGradient(localX,localY,0,localX,localY,radius);
+        softStops.forEach((stop,index)=>gradient.addColorStop(stop,stops[index]));
+        context.fillStyle = gradient;
+      }
       context.beginPath();
       context.arc(localX,localY,radius,0,Math.PI*2);
       context.fill();
     }
   }
 
-  private get softSpacing() { return Math.max(.4,this.settings.size*.14); }
-
-  private softStamp({x,y,p}:Point) {
-    const radius=this.radius(p);
-    const bounds=this.tilesAt(x,y,radius);
-    if (!bounds) return;
-    const [red,green,blue]=this.softColor ??= rgb(this.settings.color);
-    const flow=2.2+5.8*p;
-    const peak=255*(1-Math.exp(-flow*this.softSpacing/this.settings.size));
-    for (const tile of bounds.tiles) {
-      const mask=ctx(tile.mask ??= makeCanvas(tile.w,tile.h));
-      const data=(tile.coverage ??= mask.createImageData(tile.w,tile.h)).data;
-      const left=Math.max(bounds.left,tile.x), right=Math.min(bounds.right,tile.x+tile.w);
-      const top=Math.max(bounds.top,tile.y), bottom=Math.min(bounds.bottom,tile.y+tile.h);
-      for (let py=top;py<bottom;py++) {
-        const dy=((py+.5-y)/radius)**2;
-        for (let px=left;px<right;px++) {
-          const squared=((px+.5-x)/radius)**2+dy;
-          if (squared>=1) continue;
-          const t=Math.sqrt(squared);
-          // A gently rounded center avoids visible dabs. The outer stops ease to zero alpha.
-          const coverage=t<.45 ? 1-.27*(t/.45)**2 : t<.75 ? .73-(t-.45)*1.8 : (1-t)*.76;
-          const alpha=Math.round(peak*coverage);
-          const i=((py-tile.y)*tile.w+px-tile.x)*4;
-          if (alpha<=data[i+3]) continue;
-          data[i]=red;
-          data[i+1]=green;
-          data[i+2]=blue;
-          data[i+3]=alpha;
-        }
-      }
-    }
-  }
-
   private appendSoft(start:Point,end:Point,distance:number) {
     // Keep dab spacing across input events, including coalesced samples.
-    const spacing=this.softSpacing;
+    const spacing=spacingFor(this.settings);
     for (let step=spacing-this.softDistance;step<=distance;step+=spacing) {
       const t=step/distance;
-      this.softStamp({x:start.x+(end.x-start.x)*t,y:start.y+(end.y-start.y)*t,p:start.p+(end.p-start.p)*t});
+      this.stamp({x:start.x+(end.x-start.x)*t,y:start.y+(end.y-start.y)*t,p:start.p+(end.p-start.p)*t});
     }
     this.softDistance=(this.softDistance+distance)%spacing;
   }
@@ -205,9 +192,8 @@ class Stroke {
     cancelAnimationFrame(this.frame);
     this.frame = 0;
     const preview = ctx(this.preview);
-    for (const {x,y,w,h,mask,coverage} of this.pending) {
+    for (const {x,y,w,h,mask} of this.pending) {
       if (!mask) continue;
-      if (coverage) ctx(mask).putImageData(coverage,0,0);
       preview.globalCompositeOperation = 'source-over';
       preview.globalAlpha = 1;
       preview.clearRect(x,y,w,h);
@@ -222,7 +208,7 @@ class Stroke {
 
   finish(commit:boolean) {
     if (commit) {
-      if (this.settings.brush==='Soft Brush') this.softStamp(this.previous);
+      if (this.settings.brush==='Soft Brush' && this.softDistance>spacingFor(this.settings)/2) this.stamp(this.previous);
       this.draw();
     }
     else cancelAnimationFrame(this.frame);
