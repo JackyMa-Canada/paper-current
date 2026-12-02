@@ -1,7 +1,13 @@
 import {ctx, makeCanvas, width, height, invalidate, type Layer, type Rect, type Dimensions} from './model';
 export type Brush = 'Pencil'|'Ink'|'Soft Brush'|'Eraser'|'Smudge';
 export type Settings = {brush:Brush;color:string;size:number;opacity:number;stability?:number;pressure?:number};
-type Point = {x:number;y:number;p:number};
+// tilt: 0 = Pencil upright, 1 = lying flat (side shading). time: event timestamp in ms.
+type Point = {x:number;y:number;p:number;tilt?:number;time?:number};
+const lerpPoint = (a:Point,b:Point,t:number):Point => ({x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t,p:a.p+(b.p-a.p)*t,
+  tilt:(a.tilt ?? 0)+((b.tilt ?? 0)-(a.tilt ?? 0))*t,time:b.time});
+// Stabilization is an exponential follow with this time constant at 100%, so it feels the
+// same at 60 Hz (touch) and 240 Hz (Apple Pencil coalesced events).
+const stabilizationMs = 100;
 export type Drag = {append:(point:Point)=>void;finish:(commit:boolean)=>void};
 type EditStart = (point:Point)=>Drag|undefined;
 type PaintPreview = (id:string,canvas:HTMLCanvasElement,tiles:Iterable<Rect>)=>void;
@@ -79,6 +85,9 @@ export class Stroke {
   private smudgeMask?:HTMLCanvasElement;
   private grainFill?:CanvasPattern;
   private previous:Point;
+  private input:Point;
+  private predicted?:Point[];
+  private predictionTiles?:Map<StrokeTile,HTMLCanvasElement|undefined>;
   private dirty = new Map<number,StrokeTile>();
   private pending = new Set<StrokeTile>();
   private frame = 0;
@@ -87,7 +96,7 @@ export class Stroke {
   constructor(private layer:Layer, private settings:Settings, point:Point, private paintPreview:PaintPreview) {
     const {width,height} = layer.canvas;
     this.preview = makeCanvas(width,height);
-    this.previous = point;
+    this.previous = this.input = point;
     ctx(this.preview).drawImage(layer.canvas,0,0);
     this.preview.style.cssText = layer.canvas.style.cssText;
     layer.canvas.replaceWith(this.preview);
@@ -114,6 +123,11 @@ export class Stroke {
             h:Math.min(tileSize,height-ty*tileSize)};
           this.dirty.set(key,tile);
         }
+        if (this.predictionTiles && !this.predictionTiles.has(tile)) {
+          const copy = tile.mask ? makeCanvas(tile.w,tile.h) : undefined;
+          if (copy && tile.mask) ctx(copy).drawImage(tile.mask,0,0);
+          this.predictionTiles.set(tile,copy);
+        }
         this.pending.add(tile);
         tiles.push(tile);
       }
@@ -125,16 +139,17 @@ export class Stroke {
     return this.settings.size * (this.settings.brush === 'Eraser' ? 1 : .28 + .72 * Math.sqrt(p)) / 2;
   }
 
-  private stamp({x,y,p}:Point) {
+  private stamp({x,y,p,tilt=0}:Point) {
     const {brush,color} = this.settings;
-    const radius = this.radius(p);
+    const side = brush==='Pencil' ? tilt : 0;
+    const radius = this.radius(p)*(1+2.2*side);
     const bounds = this.tilesAt(x,y,radius);
     if (!bounds) return;
     const spacing = spacingFor(this.settings);
-    const alpha = brush === 'Pencil' ? stampAlpha(.25 + .65*p,radius,spacing,hardProfile)
+    const alpha = brush === 'Pencil' ? stampAlpha((.25 + .65*p)*(1-.55*side),radius,spacing,hardProfile)
       : brush === 'Soft Brush' ? stampAlpha(.15 + .4*p,radius,spacing) : 1;
     const grainPattern = brush === 'Pencil' ? this.grainPattern() : undefined;
-    const solid = brush === 'Pencil' ? stampAlpha(.6*p*p,radius,spacing,hardProfile) : 0;
+    const solid = brush === 'Pencil' ? stampAlpha(.6*p*p*(1-side),radius,spacing,hardProfile) : 0;
     const stops = brush === 'Soft Brush' ? softStops.map(stop=>fadeColor(color,softFalloff(stop))) : undefined;
     for (const tile of bounds.tiles) {
       const context = ctx(tile.mask ??= makeCanvas(tile.w,tile.h));
@@ -182,7 +197,7 @@ export class Stroke {
     const spacing=spacingFor(this.settings);
     for (let step=spacing-this.paintDistance;step<=distance;step+=spacing) {
       const t=step/distance;
-      this.stamp({x:start.x+(end.x-start.x)*t,y:start.y+(end.y-start.y)*t,p:start.p+(end.p-start.p)*t});
+      this.stamp(lerpPoint(start,end,t));
     }
     this.paintDistance=(this.paintDistance+distance)%spacing;
   }
@@ -223,9 +238,30 @@ export class Stroke {
   }
 
   append(point:Point, final = false) {
-    const start = this.previous;
-    const weight = final ? 1 : 1 - (this.settings.stability ?? 0)*.85;
-    point = {x:start.x+(point.x-start.x)*weight,y:start.y+(point.y-start.y)*weight,p:start.p+(point.p-start.p)*weight};
+    const input = this.input;
+    this.input = point;
+    const stability = this.settings.stability ?? 0;
+    if (stability && !final) {
+      const elapsed = point.time !== undefined && input.time !== undefined
+        ? clamp(point.time-input.time,0,100) : 1000/60;
+      if (!elapsed) return;
+      // Integrate the follower over a linearly moving input between samples.
+      const ratio = elapsed/(stability*stabilizationMs);
+      const weight = -Math.expm1(-ratio);
+      const interval = ratio < 1e-5 ? .5 : 1/weight - 1/ratio;
+      point = lerpPoint(this.previous,lerpPoint(input,point,interval),weight);
+    }
+    this.trace(point);
+  }
+
+  predict(points:Point[]) {
+    if (this.settings.stability || this.settings.brush==='Smudge') return;
+    this.predicted=points.length ? points : undefined;
+    if (this.predicted) this.schedule();
+  }
+
+  private trace(point:Point) {
+    const start=this.previous;
     const distance = Math.hypot(point.x-start.x,point.y-start.y);
     if (distance < .015) return;
     if (this.usesSpacedDabs) {
@@ -237,7 +273,7 @@ export class Stroke {
     const count = Math.ceil(distance / Math.max(.4,this.settings.size*.14));
     for (let i=1;i<=count;i++) {
       const t = i/count;
-      const next={x:start.x+(point.x-start.x)*t,y:start.y+(point.y-start.y)*t,p:start.p+(point.p-start.p)*t};
+      const next=lerpPoint(start,point,t);
       if (this.settings.brush==='Smudge') this.smudge(next,(point.x-start.x)/count,(point.y-start.y)/count);
       else this.stamp(next);
     }
@@ -252,6 +288,37 @@ export class Stroke {
   private draw() {
     cancelAnimationFrame(this.frame);
     this.frame = 0;
+    if (!this.predicted) {
+      this.render();
+      return;
+    }
+    const points=this.predicted;
+    this.predicted=undefined;
+    const previous=this.previous, distance=this.paintDistance;
+    this.predictionTiles=new Map();
+    for (const point of points) this.trace(point);
+    this.previous=previous;
+    this.paintDistance=distance;
+    cancelAnimationFrame(this.frame);
+    this.frame=0;
+    this.render();
+    for (const [tile,original] of this.predictionTiles) {
+      if (original) {
+        tile.mask!.width=0;
+        tile.mask=original;
+      } else {
+        // A tile touched only by look-ahead is never part of the undo snapshot.
+        const key=tile.y/tileSize*Math.ceil(this.layer.canvas.width/tileSize)+tile.x/tileSize;
+        this.dirty.delete(key);
+        ctx(tile.mask!).clearRect(0,0,tile.w,tile.h);
+      }
+      this.pending.add(tile);
+    }
+    this.predictionTiles=undefined;
+    this.schedule();
+  }
+
+  private render() {
     const preview = ctx(this.preview);
     for (const {x,y,w,h,mask} of this.pending) {
       if (!mask) continue;
@@ -268,7 +335,9 @@ export class Stroke {
   }
 
   finish(commit:boolean) {
+    this.predicted=undefined;
     if (commit) {
+      if (this.settings.stability) this.trace(this.input);
       if (this.usesSpacedDabs && this.paintDistance>spacingFor(this.settings)/2) this.stamp(this.previous);
       this.draw();
     }
@@ -278,7 +347,7 @@ export class Stroke {
     const tiles = commit ? [...this.dirty.values()].map(({x,y,w,h}) => ({
       x,y,before:base.getImageData(x,y,w,h),after:ctx(this.preview).getImageData(x,y,w,h),
     })) : [];
-    if (!commit) this.paintPreview(this.layer.id,this.layer.canvas,this.dirty.values());
+    if (!commit) this.paintPreview(this.layer.id,this.layer.canvas,new Set([...this.dirty.values(),...this.pending]));
     for (const {mask} of this.dirty.values()) if (mask) mask.width=0;
     if (this.smudgeSample) this.smudgeSample.width=0;
     if (this.smudgeMask) this.smudgeMask.width=0;
@@ -299,6 +368,17 @@ export class Stroke {
     apply('after');
     return {undo:()=>apply('before'),redo:()=>apply('after'),bytes:tiles.reduce((sum,tile)=>sum+tile.before.data.byteLength*2,0)};
   }
+}
+
+// Side-shading amount from the Pencil altitude: 0 above 45° (normal writing), 1 at 15° or flatter.
+function penTilt(event:PointerEvent) {
+  let altitude = (event as PointerEvent & {altitudeAngle?:number}).altitudeAngle;
+  if (!Number.isFinite(altitude) || (altitude===Math.PI/2 && (event.tiltX || event.tiltY))) {
+    if (!event.tiltX && !event.tiltY) return 0;
+    const tx = Math.tan(event.tiltX*Math.PI/180), ty = Math.tan(event.tiltY*Math.PI/180);
+    altitude = Math.atan(1/Math.hypot(tx,ty));
+  }
+  return clamp((45 - altitude!*180/Math.PI)/30,0,1);
 }
 
 type Position = {x:number;y:number};
@@ -396,7 +476,8 @@ export class Surface {
     const point = this.rotate({x:(x-this.offset.x)/this.scale,y:(y-this.offset.y)/this.scale},-this.angle);
     const pressure = event.pointerType === 'pen' && event.pressure > 0
       ? Math.pow(event.pressure,this.settings().pressure ?? 1) : .5;
-    return {x:clamp(point.x,-160,this.size.width+160),y:clamp(point.y,-160,this.size.height+160),p:pressure};
+    return {x:clamp(point.x,-160,this.size.width+160),y:clamp(point.y,-160,this.size.height+160),p:pressure,
+      tilt:event.pointerType==='pen' ? penTilt(event) : 0,time:event.timeStamp};
   }
   private updateZoom(from:Position,to:Position,offset:Position,scale:number,factor:number) {
     this.scale = clamp(scale*factor,.06,6);
@@ -465,6 +546,10 @@ export class Surface {
     if (this.stroke?.id !== event.pointerId) return;
     const samples = event.getCoalescedEvents?.();
     for (const sample of samples?.length ? samples : [event]) this.stroke.paint.append(this.point(sample));
+    if (event.pointerType==='pen') {
+      const predicted = event.getPredictedEvents?.() ?? [];
+      this.stroke.paint.predict(predicted.filter(sample=>sample.timeStamp>event.timeStamp).slice(0,8).map(sample=>this.point(sample)));
+    }
   }
   private end(event:PointerEvent,commit:boolean) {
     if (this.edit?.id === event.pointerId) {

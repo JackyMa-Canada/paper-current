@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Stroke Feel Check</title>
+<style>
+  body{margin:0;padding:16px;font:14px/1.4 system-ui,sans-serif;background:#ddd;color:#111}
+  h1{font-size:18px;margin:0 0 8px} h2{font-size:15px;margin:16px 0 6px}
+  canvas{display:block;max-width:100%;border-radius:6px;background:#fff}
+  #result{font-weight:600;white-space:pre-wrap}
+</style>
+</head>
+<body>
+<h1>Stroke feel check</h1>
+<h2>Pencil tilt: upright → flat (left to right), full pressure</h2>
+<canvas id="tilt" width="900" height="180"></canvas>
+<h2>Stabilization 60%: same path sampled at 60 Hz (red) and 240 Hz (blue)</h2>
+<canvas id="stab" width="900" height="260"></canvas>
+<p id="result">Running…</p>
+<script type="module">
+import {Stroke} from '../src/surface.ts';
+const frame = () => new Promise(requestAnimationFrame);
+const layerOf = (w,h) => { const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
+  document.body.append(canvas); canvas.style.display = 'none'; return {id:crypto.randomUUID(), name:'t', visible:true, opacity:1, canvas}; };
+const settings = (brush, extra={}) => ({brush, color:'#222222', size:16, opacity:1, stability:0, pressure:1, ...extra});
+const results = [];
+
+// 1. Tilt
+{
+  const layer = layerOf(900,180);
+  const path = Array.from({length:301},(_,i)=>({x:30+i*2.8,y:90+Math.sin(i/20)*30,p:1,tilt:i/300,time:i*4}));
+  const s = new Stroke(layer, settings('Pencil'), path[0], ()=>{});
+  for (const p of path.slice(1)) s.append(p);
+  s.finish(true);
+  document.getElementById('tilt').getContext('2d').drawImage(layer.canvas,0,0);
+  layer.canvas.remove();
+}
+
+// 2. Stabilization independent of sample rate
+function stabilized(hz, colour) {
+  const layer = layerOf(900,260);
+  const at = t => ({x:40+t*820, y:130+Math.sin(t*Math.PI*6)*90 + (Math.sin(t*60)*8), p:.7});
+  const n = Math.round(hz*1.2); // 1.2 s stroke
+  const pts = Array.from({length:n+1},(_,i)=>({...at(i/n), time:i*1000/hz}));
+  const s = new Stroke(layer, settings('Ink',{stability:.6,color:colour,size:6}), pts[0], ()=>{});
+  for (const p of pts.slice(1)) s.append(p);
+  s.finish(true);
+  return layer.canvas;
+}
+{
+  const a = stabilized(60,'#d02020'), b = stabilized(240,'#2050d0');
+  const c = document.getElementById('stab').getContext('2d');
+  c.globalAlpha = .7; c.drawImage(a,0,0); c.drawImage(b,0,0);
+  const da = a.getContext('2d').getImageData(0,0,900,260).data, db = b.getContext('2d').getImageData(0,0,900,260).data;
+  let both = 0, either = 0;
+  for (let i=3;i<da.length;i+=4) { const x = da[i]>60, y = db[i]>60; if (x||y) either++; if (x&&y) both++; }
+  const overlap = both/either;
+  results.push(`Stabilization 60 Hz vs 240 Hz overlap: ${(overlap*100).toFixed(0)}%`);
+  if (overlap < .8) results.push('FAIL: stabilization depends on sample rate');
+  a.remove(); b.remove();
+}
+
+// 3. Prediction: visible for a frame, absent from the committed result
+if (!Stroke.prototype.predict) results.push('Prediction: not available in this version');
+else {
+  const path = Array.from({length:41},(_,i)=>({x:40+i*8,y:100,p:.6,time:i*8}));
+  const plain = layerOf(600,200), predicted = layerOf(600,200);
+  const s1 = new Stroke(plain, settings('Ink'), path[0], ()=>{});
+  for (const p of path.slice(1)) s1.append(p);
+  s1.finish(true);
+  const s2 = new Stroke(predicted, settings('Ink'), path[0], ()=>{});
+  let shown = 0;
+  for (const [i,p] of path.slice(1).entries()) {
+    s2.append(p);
+    s2.predict([{x:p.x+40,y:p.y+30,p:.6,time:p.time+16}]);
+    await frame();
+    const px = s2.preview.getContext('2d').getImageData(Math.round(p.x+40),Math.round(p.y+30),1,1).data[3];
+    if (px > 0) shown++;
+  }
+  s2.finish(true);
+  const a = plain.canvas.getContext('2d').getImageData(0,0,600,200).data, b = predicted.canvas.getContext('2d').getImageData(0,0,600,200).data;
+  let diff = 0; for (let i=0;i<a.length;i++) if (a[i]!==b[i]) diff++;
+  results.push(`Prediction shown on ${shown}/40 frames; committed pixels differing from no-prediction stroke: ${diff}`);
+  if (shown < 35) results.push('FAIL: prediction not drawn');
+  if (diff) results.push('FAIL: prediction left marks in the committed stroke');
+}
+
+const out = document.getElementById('result');
+const failed = results.some(r=>r.startsWith('FAIL'));
+out.textContent = (failed ? 'FAIL\n' : 'PASS\n') + results.join('\n');
+out.style.color = failed ? '#8b0000' : '#0b4d1e';
+document.body.dataset.done = failed ? 'fail' : 'pass';
+</script>
+</body>
+</html>
