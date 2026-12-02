@@ -11,27 +11,31 @@
 </head>
 <body>
 <div id="app">
-<header class="mast">
-  <div class="brand"><img src="./icon-192.png" alt=""><span>Paper Current</span></div>
-  <button id="gallery" class="quiet">Gallery</button>
-  <div class="document"><button id="title" class="quiet" title="Rename drawing">Untitled drawing</button><span id="save" role="status">Opening…</span></div>
-  <button id="files" class="accent">Export</button>
+<header class="bar" id="bar">
+  <div class="group">
+    <button id="gallery" class="icon" aria-label="Gallery" title="Gallery"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg></button>
+    <div class="document"><button id="title" class="quiet" title="Rename drawing">Untitled drawing</button><span class="status"><span id="save" role="status">Opening…</span><span id="offline" hidden> · Offline ready</span></span></div>
+  </div>
+  <div class="tools">
+    <div class="group" id="brushes" aria-label="Brushes"></div>
+    <div class="group" aria-label="Editing tools">
+      <button id="lasso" class="icon" aria-pressed="false" aria-label="Lasso" title="Lasso"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5c4.4 0 8 2 8 4.5S16.4 14 12 14 4 12 4 9.5 7.6 5 12 5Zm-5 8c-1 1.5-.5 3 1 3.5s1.5 2.5-.5 3.5"/></svg></button>
+      <button id="rectangle" class="icon" aria-pressed="false" aria-label="Rectangle selection" title="Rectangle selection"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="1" stroke-dasharray="3 2.4"/></svg></button>
+      <button id="sample" class="icon" aria-pressed="false" aria-label="Eyedropper" title="Eyedropper"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 4.5l5 5M17 2.5l4.5 4.5-3 3-4.5-4.5 3-3ZM14.5 7.5 5 17v2.5h2.5L17 10"/></svg></button>
+      <button id="fill" class="icon" aria-pressed="false" aria-label="Fill" title="Fill"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11l7-7 7 7-7 7-7-7Zm0 0h14M20 15s1.5 2 1.5 3a1.5 1.5 0 0 1-3 0c0-1 1.5-3 1.5-3Z"/></svg></button>
+    </div>
+  </div>
+  <div class="group">
+    <button id="fit" class="zoom" aria-label="Fit view" title="Fit view"><span id="zoom"></span></button>
+    <button id="rotate-view" class="icon" aria-label="Rotate view" title="Rotate view"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v4h-4"/></svg></button>
+    <input type="color" id="color" value="#282f2a" aria-label="Color" title="Color">
+    <button id="layers-toggle" class="icon" aria-pressed="false" aria-expanded="false" aria-controls="inspector" aria-label="Brush and layer controls" title="Brush and layer controls"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5"/></svg></button>
+    <button id="focus" class="icon" aria-label="Hide toolbar" title="Hide toolbar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+    <button id="files" class="icon accent" aria-label="Export" title="Export"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-4 4 4-4 4 4M6 11H5v9h14v-9h-1"/></svg></button>
+  </div>
 </header>
 <main>
   <section class="studio" aria-label="Drawing workspace">
-    <div class="toolbar">
-      <div class="group" id="brushes" aria-label="Brush presets"></div>
-      <div class="group history"><button id="undo" aria-label="Undo" title="Undo">↶</button><button id="redo" aria-label="Redo" title="Redo">↷</button></div>
-    </div>
-    <div class="toolbar editbar" aria-label="Editing tools">
-      <div class="group">
-        <button id="lasso" aria-pressed="false">Lasso</button>
-        <button id="rectangle" aria-pressed="false">Rectangle</button>
-        <button id="sample" aria-pressed="false">Eyedropper</button>
-        <button id="fill" aria-pressed="false">Fill</button>
-      </div>
-      <button id="rotate-view">Rotate view</button>
-    </div>
     <div id="selection-tools" hidden aria-label="Transform selection">
       <label>Scale <input id="transform-scale" type="range" min="25" max="300" value="100"><output id="scale-value">100%</output></label>
       <label>Angle <input id="transform-angle" type="range" min="-180" max="180" value="0"><output id="angle-value">0°</output></label>
@@ -42,15 +46,17 @@
       <button id="cancel-selection">Cancel</button>
     </div>
     <div id="stage" aria-label="Drawing canvas"><div id="paper"></div></div>
-    <div class="foot"><button id="fit" title="Fit drawing to view">Fit view</button><span id="zoom"></span><span id="offline" hidden>Offline ready</span><span id="dimensions" class="dimensions">1600 × 1200 px</span><button id="layers-toggle" class="quiet" aria-expanded="true">Layers</button></div>
+    <div class="rail" aria-label="Quick brush controls">
+      <label class="vertical" title="Size"><output id="size-value"></output><span class="slot"><input id="size" type="range" min="1" max="160" value="8" aria-label="Size"></span></label>
+      <label class="vertical" title="Opacity"><output id="opacity-value"></output><span class="slot"><input id="opacity" type="range" min="1" max="100" value="100" aria-label="Opacity"></span></label>
+      <button id="undo" class="icon" aria-label="Undo" title="Undo">↶</button><button id="redo" class="icon" aria-label="Redo" title="Redo">↷</button>
+    </div>
+    <button id="unfocus" class="icon floating" hidden aria-label="Show toolbar" title="Show toolbar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg></button>
   </section>
-  <aside id="inspector" aria-label="Drawing controls">
+  <aside id="inspector" hidden aria-label="Drawing controls">
     <section class="settings">
       <h2>Brush settings</h2>
-      <label class="row">Color <input type="color" id="color" value="#282f2a"></label>
       <div class="swatches" id="swatches" aria-label="Color swatches"></div>
-      <label class="range">Size <output id="size-value"></output><input id="size" type="range" min="1" max="160" value="8"></label>
-      <label class="range">Opacity <output id="opacity-value"></output><input id="opacity" type="range" min="1" max="100" value="100"></label>
       <label class="range">Stabilization <output id="stability-value"></output><input id="stability" type="range" min="0" max="100" value="0"></label>
       <label class="range">Pressure curve <output id="pressure-value"></output><input id="pressure" type="range" min="50" max="200" value="100"></label>
       <div class="row"><button id="save-preset">Save preset</button><button id="presets">Presets</button></div>
@@ -71,6 +77,7 @@
       </div>
       <button id="layer-options">Layer options</button>
       <label class="range">Layer opacity <output id="layer-opacity-value"></output><input id="layer-opacity" type="range" min="0" max="100" value="100"></label>
+      <p id="dimensions" class="layer-detail">1600 × 1200 px</p>
     </section>
   </aside>
 </main>

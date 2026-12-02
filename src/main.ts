@@ -345,6 +345,8 @@ function chooseBrush(next:Brush) {
 for (const name of Object.keys(icons) as Brush[]) {
   const node = makeButton(name,()=>chooseBrush(name));
   node.dataset.brush = name;
+  node.title = name;
+  node.setAttribute('aria-label',name);
   node.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[name]}"/></svg><span>${name}</span>`;
   get('brushes').append(node);
 }
@@ -364,14 +366,22 @@ input('pencil-only').checked = preference('pencil-only') === 'true';
 input('pencil-only').onchange = ()=>preference('pencil-only',String(input('pencil-only').checked));
 button('fit').onclick = ()=>{surface.settle();surface.fit(true);};
 const compact = matchMedia('(max-width: 680px)');
+// The controls panel floats over the canvas, so it starts closed and opening it never resizes the view.
 function inspector(open:boolean) {
   get('inspector').hidden = !open;
   button('layers-toggle').setAttribute('aria-expanded',String(open));
-  button('layers-toggle').textContent = open ? 'Hide controls' : 'Show controls';
+  button('layers-toggle').setAttribute('aria-pressed',String(open));
 }
-inspector(!compact.matches);
-compact.addEventListener('change',()=>inspector(!compact.matches));
+inspector(false);
 button('layers-toggle').onclick = ()=>inspector(get('inspector').hidden);
+function focusMode(on:boolean) {
+  document.body.classList.toggle('focus',on);
+  button('unfocus').hidden = !on;
+  if (on) inspector(false);
+  button(on?'unfocus':'focus').focus({preventScroll:true});
+}
+button('focus').onclick = ()=>focusMode(true);
+button('unfocus').onclick = ()=>focusMode(false);
 
 function show(name:string) {
   finishLayerOpacity();
