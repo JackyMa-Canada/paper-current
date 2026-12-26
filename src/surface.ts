@@ -1,6 +1,8 @@
 import {ctx, makeCanvas, width, height, invalidate, type Layer, type Rect, type Dimensions} from './model';
+import {brushSpec, clamp, fadeColor, parseColor, softFalloff, softStops, stampAlpha, tintedGrain, tipProfile, type BrushSpec} from './brush';
 export type Brush = 'Pencil'|'Ink'|'Soft Brush'|'Eraser'|'Smudge';
-export type Settings = {brush:Brush;color:string;size:number;opacity:number;stability?:number;pressure?:number};
+// seed: fixes the brush randomness (tests and replays); omitted = a fresh seed per stroke.
+export type Settings = {brush:Brush;color:string;size:number;opacity:number;stability?:number;pressure?:number;seed?:number};
 // tilt: 0 = Pencil upright, 1 = lying flat (side shading). time: event timestamp in ms.
 type Point = {x:number;y:number;p:number;tilt?:number;time?:number};
 const lerpPoint = (a:Point,b:Point,t:number):Point => ({x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t,p:a.p+(b.p-a.p)*t,
@@ -12,68 +14,10 @@ export type Drag = {append:(point:Point)=>void;finish:(commit:boolean)=>void};
 type EditStart = (point:Point)=>Drag|undefined;
 type PaintPreview = (id:string,canvas:HTMLCanvasElement,tiles:Iterable<Rect>)=>void;
 const tileSize = 128;
-const clamp = (value:number,min:number,max:number) => Math.min(max,Math.max(min,value));
-
-// Keep RGB constant as gradient coverage fades to zero.
-export function fadeColor(color:string,factor:number) {
-  let rgba = [0,0,0,0];
-  const hex = /^#([0-9a-f]{3,8})$/i.exec(color.trim())?.[1];
-  const fn = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/i.exec(color.trim());
-  if (hex && hex.length !== 5 && hex.length !== 7) {
-    const full = hex.length <= 4 ? [...hex].map(c=>c+c).join('') : hex;
-    rgba = [0,2,4,6].map(i=>i < full.length ? parseInt(full.slice(i,i+2),16) : 255);
-    rgba[3] /= 255;
-  } else if (fn) {
-    const a = fn[4] === undefined ? 1 : fn[4].endsWith('%') ? parseFloat(fn[4])/100 : parseFloat(fn[4]);
-    rgba = [+fn[1],+fn[2],+fn[3],a];
-  }
-  const [r,g,b,a] = rgba;
-  return `rgba(${r},${g},${b},${+(clamp(a,0,1)*factor).toFixed(4)})`;
-}
-
-// Soft stamp falloff (1-t²)²; also used to normalise flow against spacing.
-const softFalloff = (t:number) => t >= 1 ? 0 : (1-t*t)**2;
-const softStops = [0,.25,.5,.75,1];
-const spacingFor = (settings:Settings) => Math.max(.4,settings.size*.14);
-// Approximate the requested single-pass flow from the coverage of overlapping dabs.
-// The accumulated mask is composited at the brush opacity once per stroke.
-function stampAlpha(flow:number,radius:number,spacing:number,profile:(t:number)=>number = softFalloff) {
-  let coverage = 0;
-  for (let k = -Math.floor(radius/spacing); k*spacing < radius; k++) coverage += profile(Math.abs(k*spacing)/radius);
-  return clamp(-Math.log(1-clamp(flow,0,.98))/Math.max(1,coverage),0,1);
-}
-const hardProfile = (t:number) => t < 1 ? 1 : 0;
-
-// Paper grain for Pencil: a tileable, fixed-seed value-noise alpha map. Peaks take
-// graphite first; valleys only fill with heavier pressure or repeated strokes.
-const grainSize = 128;
-let grainAlpha:HTMLCanvasElement|undefined;
-function grain() {
-  if (grainAlpha) return grainAlpha;
-  let seed = 0x9e3779b9;
-  const random = () => ((seed = Math.imul(seed ^ seed >>> 15, 0x2c1b3c6d) + 0x6d2b79f5 | 0) >>> 0) / 4294967296;
-  const octave = (cells:number) => {
-    const grid = Array.from({length:cells*cells},random);
-    const at = (x:number,y:number) => grid[((y+cells)%cells)*cells + (x+cells)%cells];
-    const smooth = (t:number) => t*t*(3-2*t);
-    return (x:number,y:number) => {
-      const fx = x/grainSize*cells, fy = y/grainSize*cells, ix = Math.floor(fx), iy = Math.floor(fy);
-      const u = smooth(fx-ix), v = smooth(fy-iy);
-      return (at(ix,iy)*(1-u)+at(ix+1,iy)*u)*(1-v) + (at(ix,iy+1)*(1-u)+at(ix+1,iy+1)*u)*v;
-    };
-  };
-  const coarse = octave(32), fine = octave(64), finest = octave(128);
-  grainAlpha = makeCanvas(grainSize,grainSize);
-  const image = ctx(grainAlpha).createImageData(grainSize,grainSize);
-  for (let y=0;y<grainSize;y++) for (let x=0;x<grainSize;x++) {
-    const n = coarse(x,y)*.25 + fine(x,y)*.35 + finest(x,y)*.4;
-    const i = (y*grainSize+x)*4;
-    image.data.fill(255,i,i+3);
-    image.data[i+3] = 255*clamp((n-.2)*1.8,.15,1);
-  }
-  ctx(grainAlpha).putImageData(image,0,0);
-  return grainAlpha;
-}
+const spacingFor = (settings:Settings,spec:BrushSpec) => Math.max(.4,settings.size*spec.stroke.spacing);
+// Wet brushes read the layer as it was when the stroke began, in blocks on demand, so iPad
+// Safari does one GPU readback per block instead of one per stamp.
+const sampleBlock = 256;
 
 const transparentWhite = fadeColor('#ffffff',0);
 
@@ -83,7 +27,17 @@ export class Stroke {
   private preview:HTMLCanvasElement;
   private smudgeSample?:HTMLCanvasElement;
   private smudgeMask?:HTMLCanvasElement;
-  private grainFill?:CanvasPattern;
+  private spec:BrushSpec;
+  private profile:(t:number)=>number;
+  private stops?:string[];
+  private pattern?:CanvasPattern;      // grain tinted with the brush colour (hard tips)
+  private grainMask?:CanvasPattern;    // grain alpha only (soft or wet tips, via scratch)
+  private scratch?:HTMLCanvasElement;
+  private carried?:number[];
+  private samples = new Map<number,{data:Uint8ClampedArray;w:number}>();
+  private seed:number;
+  private speed = 0;                   // smoothed, 0…1 (1 = 3 px/ms)
+  private direction = 0;
   private previous:Point;
   private input:Point;
   private predicted?:Point[];
@@ -95,12 +49,19 @@ export class Stroke {
 
   constructor(private layer:Layer, private settings:Settings, point:Point, private paintPreview:PaintPreview) {
     const {width,height} = layer.canvas;
+    this.spec = brushSpec(settings.brush);
+    this.profile = tipProfile(this.spec.tip.hardness);
+    this.seed = settings.seed ?? (Math.random()*4294967296)>>>0;
+    if (this.spec.grain.texture !== 'none' && this.spec.grain.depth > 0) {
+      if (this.spec.tip.hardness < 1 || this.spec.wet) this.grainMask = tintedGrain(this.spec,'#ffffff');
+      else this.pattern = tintedGrain(this.spec,settings.color);
+    }
     this.preview = makeCanvas(width,height);
     this.previous = this.input = point;
     ctx(this.preview).drawImage(layer.canvas,0,0);
     this.preview.style.cssText = layer.canvas.style.cssText;
     layer.canvas.replaceWith(this.preview);
-    if (settings.brush !== 'Smudge') {
+    if (this.spec.kind !== 'smudge') {
       this.stamp(point);
       this.schedule();
     }
@@ -135,66 +96,156 @@ export class Stroke {
     return {left,right,top,bottom,tiles};
   }
 
-  private radius(p:number) {
-    return this.settings.size * (this.settings.brush === 'Eraser' ? 1 : .28 + .72 * Math.sqrt(p)) / 2;
+  // Size from the brush's pressure curve, speed and tilt (tilted Pencil = side of the lead).
+  private radius(p:number,tilt = 0) {
+    const {size} = this.spec;
+    const pressured = size.min + (1-size.min)*Math.sqrt(p);
+    const sizePressure = size.pressure === 1 ? pressured : size.pressure === 0 ? 1 : 1+(pressured-1)*size.pressure;
+    return this.settings.size * sizePressure * (size.speed ? Math.max(.05,1+size.speed*this.speed) : 1)
+      * (1 + size.tilt*tilt) / 2;
   }
 
-  private stamp({x,y,p,tilt=0}:Point) {
-    const {brush,color} = this.settings;
-    const side = brush==='Pencil' ? tilt : 0;
-    const radius = this.radius(p)*(1+2.2*side);
+  private random() {
+    let t = this.seed = (this.seed + 0x6d2b79f5) >>> 0;
+    t = Math.imul(t ^ t >>> 15, t | 1);
+    t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  }
+
+  private gradientStops(color:string) {
+    return softStops.map(stop=>fadeColor(color,softFalloff(stop)));
+  }
+
+  private stamp({x,y,p,tilt = 0}:Point) {
+    const {spec,settings} = this;
+    const {tip,stroke,flow} = spec;
+    const jitter = (amount:number) => amount ? 1 - amount*this.random() : 1;
+    const radius = this.radius(p,tilt) * jitter(stroke.sizeJitter);
+    if (stroke.scatter) {
+      const a = this.random()*Math.PI*2, d = this.random()*stroke.scatter*settings.size;
+      x += Math.cos(a)*d; y += Math.sin(a)*d;
+    }
+    const angle = tip.angle*Math.PI/180 + (tip.followStroke ? this.direction : 0)
+      + (stroke.rotationJitter ? (this.random()-.5)*Math.PI*2*stroke.rotationJitter : 0);
+    const shaped = angle !== 0 || tip.roundness !== 1;
     const bounds = this.tilesAt(x,y,radius);
     if (!bounds) return;
-    const spacing = spacingFor(this.settings);
-    const alpha = brush === 'Pencil' ? stampAlpha((.25 + .65*p)*(1-.55*side),radius,spacing,hardProfile)
-      : brush === 'Soft Brush' ? stampAlpha(.15 + .4*p,radius,spacing) : 1;
-    const grainPattern = brush === 'Pencil' ? this.grainPattern() : undefined;
-    const solid = brush === 'Pencil' ? stampAlpha(.6*p*p*(1-side),radius,spacing,hardProfile) : 0;
-    const stops = brush === 'Soft Brush' ? softStops.map(stop=>fadeColor(color,softFalloff(stop))) : undefined;
+    // Flow is separate from opacity: the tile mask saturates at 1 and is drawn at `opacity`,
+    // so one stroke never exceeds the set opacity however often it crosses itself.
+    const density = (flow.base + flow.pressure*p) * (1 + flow.tilt*tilt)
+      * (flow.speed ? Math.max(0,1+flow.speed*this.speed) : 1) * jitter(stroke.flowJitter);
+    const spacing = spacingFor(settings,spec);
+    const alpha = flow.mode === 'stroke' ? stampAlpha(density,radius,spacing,this.profile) : clamp(density,0,1);
+    const color = spec.wet ? this.wetColor(x,y) : settings.color;
+    const stops = tip.hardness < 1 ? spec.wet ? this.gradientStops(color) : this.stops ??= this.gradientStops(color) : undefined;
+    // Heavy pressure presses paint into the grain valleys too.
+    const solid = spec.solid ? stampAlpha(spec.solid*p*p*(1 - tilt),radius,spacing,this.profile) : 0;
+    const shape = (context:CanvasRenderingContext2D,cx:number,cy:number) => {
+      if (shaped) {
+        context.translate(cx,cy); context.rotate(angle); context.scale(1,tip.roundness);
+        cx = cy = 0;
+      }
+      if (stops) {
+        const gradient = context.createRadialGradient(cx,cy,0,cx,cy,radius);
+        stops.forEach((stop,i)=>gradient.addColorStop(tip.hardness+(1-tip.hardness)*softStops[i],stop));
+        context.fillStyle = gradient;
+      } else context.fillStyle = color;
+      context.beginPath();
+      context.arc(cx,cy,radius,0,Math.PI*2);
+    };
+    // Soft or wet tips with grain: build the stamp once in a scratch canvas, then blit it.
+    let scratch:{canvas:HTMLCanvasElement;ox:number;oy:number;size:number}|undefined;
+    if (this.grainMask) {
+      const half = Math.ceil(radius)+2, extent = half*2;
+      const ox = Math.floor(x)-half, oy = Math.floor(y)-half;
+      if (!this.scratch || this.scratch.width < extent) this.scratch = makeCanvas(Math.max(extent,64),Math.max(extent,64));
+      const context = ctx(this.scratch);
+      context.setTransform(1,0,0,1,0,0);
+      context.globalCompositeOperation = 'source-over';
+      context.globalAlpha = 1;
+      context.clearRect(0,0,extent,extent);
+      shape(context,x-ox,y-oy);
+      context.fill();
+      context.setTransform(1,0,0,1,0,0);
+      context.globalCompositeOperation = 'destination-in';
+      const scale = spec.grain.scale;
+      this.grainMask.setTransform(spec.grain.anchored ? new DOMMatrix().translate(-ox,-oy).scale(scale) : new DOMMatrix().translate(x-ox,y-oy).scale(scale));
+      context.fillStyle = this.grainMask;
+      context.fillRect(0,0,extent,extent);
+      context.globalCompositeOperation = 'source-over';
+      scratch = {canvas:this.scratch,ox,oy,size:extent};
+    }
     for (const tile of bounds.tiles) {
       const context = ctx(tile.mask ??= makeCanvas(tile.w,tile.h));
-      const localX=x-tile.x, localY=y-tile.y;
       context.globalAlpha = alpha;
-      context.fillStyle = color;
-      if (stops) {
-        const gradient = context.createRadialGradient(localX,localY,0,localX,localY,radius);
-        softStops.forEach((stop,index)=>gradient.addColorStop(stop,stops[index]));
-        context.fillStyle = gradient;
-      } else if (grainPattern) {
-        grainPattern.setTransform(new DOMMatrix([1,0,0,1,-tile.x,-tile.y]));
-        context.fillStyle = grainPattern;
+      if (scratch) {
+        context.drawImage(scratch.canvas,0,0,scratch.size,scratch.size,scratch.ox-tile.x,scratch.oy-tile.y,scratch.size,scratch.size);
+      } else {
+        shape(context,x-tile.x,y-tile.y);
+        if (this.pattern) {
+          // Anchor the grain to canvas coordinates so it behaves like the paper surface.
+          const toTile = new DOMMatrix().translate(-tile.x,-tile.y).scale(spec.grain.scale);
+          this.pattern.setTransform(shaped ? context.getTransform().inverse().multiply(toTile) : toTile);
+          context.fillStyle = this.pattern;
+        }
+        context.fill();
+        if (solid > 0) {
+          context.globalAlpha = solid;
+          context.fillStyle = color;
+          context.fill();
+        }
+        context.setTransform(1,0,0,1,0,0);
+        continue;
       }
-      context.beginPath();
-      context.arc(localX,localY,radius,0,Math.PI*2);
-      context.fill();
       if (solid > 0) {
+        shape(context,x-tile.x,y-tile.y);
         context.globalAlpha = solid;
         context.fillStyle = color;
         context.fill();
+        context.setTransform(1,0,0,1,0,0);
       }
     }
   }
 
-  private grainPattern() {
-    if (!this.grainFill) {
-      const tinted = makeCanvas(grainSize,grainSize);
-      const context = ctx(tinted);
-      context.drawImage(grain(),0,0);
-      context.globalCompositeOperation = 'source-in';
-      context.fillStyle = this.settings.color;
-      context.fillRect(0,0,grainSize,grainSize);
-      this.grainFill = context.createPattern(tinted,'repeat')!;
-    }
-    return this.grainFill;
+  // Wet mixing: deposit the carried colour, then pick up the colour underneath and reload.
+  private wetColor(x:number,y:number) {
+    const {width,height} = this.layer.canvas;
+    const wet = this.spec.wet!;
+    const sample = this.sample(clamp(Math.floor(x),0,width-1),clamp(Math.floor(y),0,height-1));
+    const brush = parseColor(this.settings.color);
+    brush[3] *= 255;
+    this.carried ??= [...brush];
+    const [r,g,b,a] = this.carried;
+    const color = `rgba(${r},${g},${b},${a/255})`;
+    // Paint only picks up colour where there is paint; empty paper does not thin it.
+    const pickup = wet.pickup*sample[3]/255;
+    for (let i=0;i<3;i++) this.carried[i] = this.carried[i]*(1-pickup)+sample[i]*pickup;
+    if (wet.refill) for (let i=0;i<4;i++) this.carried[i] = this.carried[i]*(1-wet.refill)+brush[i]*wet.refill;
+    return color;
   }
 
+  private sample(x:number,y:number) {
+    const {width,height} = this.layer.canvas;
+    const bx = Math.floor(x/sampleBlock), by = Math.floor(y/sampleBlock);
+    const key = by*Math.ceil(width/sampleBlock)+bx;
+    let block = this.samples.get(key);
+    if (!block) {
+      const w = Math.min(sampleBlock,width-bx*sampleBlock), h = Math.min(sampleBlock,height-by*sampleBlock);
+      block = {data:ctx(this.layer.canvas).getImageData(bx*sampleBlock,by*sampleBlock,w,h).data,w};
+      this.samples.set(key,block);
+    }
+    const i = ((y-by*sampleBlock)*block.w + x-bx*sampleBlock)*4;
+    return block.data.subarray(i,i+4);
+  }
+
+  // Flow-normalised brushes keep exact dab spacing across input events.
   private get usesSpacedDabs() {
-    return this.settings.brush==='Pencil' || this.settings.brush==='Soft Brush';
+    return this.spec.kind !== 'smudge' && this.spec.flow.mode === 'stroke';
   }
 
   private appendSpaced(start:Point,end:Point,distance:number) {
     // Keep dab spacing across input events, including coalesced samples.
-    const spacing=spacingFor(this.settings);
+    const spacing=spacingFor(this.settings,this.spec);
     for (let step=spacing-this.paintDistance;step<=distance;step+=spacing) {
       const t=step/distance;
       this.stamp(lerpPoint(start,end,t));
@@ -255,7 +306,7 @@ export class Stroke {
   }
 
   predict(points:Point[]) {
-    if (this.settings.stability || this.settings.brush==='Smudge') return;
+    if (this.settings.stability || this.spec.kind==='smudge' || this.spec.wet) return;
     this.predicted=points.length ? points : undefined;
     if (this.predicted) this.schedule();
   }
@@ -264,17 +315,20 @@ export class Stroke {
     const start=this.previous;
     const distance = Math.hypot(point.x-start.x,point.y-start.y);
     if (distance < .015) return;
+    const elapsed = point.time !== undefined && start.time !== undefined ? point.time-start.time : 0;
+    if (elapsed > 0) this.speed = this.speed*.6 + clamp(distance/elapsed/3,0,1)*.4;
+    this.direction = Math.atan2(point.y-start.y,point.x-start.x);
     if (this.usesSpacedDabs) {
       this.appendSpaced(start,point,distance);
       this.previous=point;
       this.schedule();
       return;
     }
-    const count = Math.ceil(distance / Math.max(.4,this.settings.size*.14));
+    const count = Math.ceil(distance / spacingFor(this.settings,this.spec));
     for (let i=1;i<=count;i++) {
       const t = i/count;
       const next=lerpPoint(start,point,t);
-      if (this.settings.brush==='Smudge') this.smudge(next,(point.x-start.x)/count,(point.y-start.y)/count);
+      if (this.spec.kind==='smudge') this.smudge(next,(point.x-start.x)/count,(point.y-start.y)/count);
       else this.stamp(next);
     }
     this.previous = point;
@@ -294,11 +348,12 @@ export class Stroke {
     }
     const points=this.predicted;
     this.predicted=undefined;
-    const previous=this.previous, distance=this.paintDistance;
+    const previous=this.previous, distance=this.paintDistance, {seed,speed,direction}=this;
     this.predictionTiles=new Map();
     for (const point of points) this.trace(point);
     this.previous=previous;
     this.paintDistance=distance;
+    Object.assign(this,{seed,speed,direction});
     cancelAnimationFrame(this.frame);
     this.frame=0;
     this.render();
@@ -326,7 +381,7 @@ export class Stroke {
       preview.globalAlpha = 1;
       preview.clearRect(x,y,w,h);
       preview.drawImage(this.layer.canvas,x,y,w,h,x,y,w,h);
-      preview.globalCompositeOperation = this.settings.brush === 'Eraser' ? 'destination-out' : this.layer.alphaLock ? 'source-atop' : 'source-over';
+      preview.globalCompositeOperation = this.spec.kind === 'erase' ? 'destination-out' : this.layer.alphaLock ? 'source-atop' : 'source-over';
       preview.globalAlpha = this.settings.opacity;
       preview.drawImage(mask,x,y);
     }
@@ -338,7 +393,7 @@ export class Stroke {
     this.predicted=undefined;
     if (commit) {
       if (this.settings.stability) this.trace(this.input);
-      if (this.usesSpacedDabs && this.paintDistance>spacingFor(this.settings)/2) this.stamp(this.previous);
+      if (this.usesSpacedDabs && this.paintDistance>spacingFor(this.settings,this.spec)/2) this.stamp(this.previous);
       this.draw();
     }
     else cancelAnimationFrame(this.frame);
@@ -351,7 +406,9 @@ export class Stroke {
     for (const {mask} of this.dirty.values()) if (mask) mask.width=0;
     if (this.smudgeSample) this.smudgeSample.width=0;
     if (this.smudgeMask) this.smudgeMask.width=0;
-    if (this.settings.brush==='Smudge') {
+    if (this.scratch) this.scratch.width=0;
+    this.samples.clear();
+    if (this.spec.kind==='smudge') {
       for (let index=tiles.length-1;index>=0;index--) {
         const {before,after}=tiles[index];
         if (before.data.every((value,i)=>value===after.data[i])) tiles.splice(index,1);
@@ -524,7 +581,7 @@ export class Surface {
       return;
     }
     const layer = this.target();
-    if (!layer || (layer.alphaLock && this.settings().brush==='Eraser')) return;
+    if (!layer || (layer.alphaLock && brushSpec(this.settings().brush).kind==='erase')) return;
     this.stage.setPointerCapture(event.pointerId);
     this.stroke = {id:event.pointerId,pen:event.pointerType==='pen',paint:new Stroke(layer,this.settings(),point,this.preview)};
   }

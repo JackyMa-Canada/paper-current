@@ -1,6 +1,6 @@
 # 階段 2 設計方案：紋理筆刷引擎
 
-狀態：**草稿，等你確認**（未寫任何 code）
+狀態：**已確認，實作中**。2a 已完成，實際 type 以 `src/brush.ts` 為準
 
 ## 1. 目標
 - 筆刷 = 「筆形圖（tip）× 紋理圖（grain）」印章。
@@ -11,27 +11,25 @@
 ## 2. 筆刷定義（純 JSON，存得、匯出得）
 
 ```ts
-type Dynamics = {pressure:number; speed:number; tilt:number};   // 每項 -1…1，0 = 唔受影響
-
 type BrushSpec = {
   id:string; name:string; version:1;
   kind:'paint'|'erase'|'smudge';
-  tip:  {shape:'round'|'soft'; hardness:number;      // 0 = 噴槍，1 = 硬邊
-         roundness:number; angle:number;              // 扁筆尖
-         followStroke:boolean};                       // 筆尖跟筆跡方向轉
-  grain:{texture:'none'|'paper'|'canvas'|'rough';
-         scale:number; depth:number;                  // depth 0 = 冇紋，1 = 只有凸位上色
-         anchored:boolean};                           // true = 黐住畫布（紙紋），false = 跟住筆走
-  stroke:{spacing:number;                             // 以筆寬計，例如 0.12
-          scatter:number; rotationJitter:number;
-          sizeJitter:number; flowJitter:number};
-  size: {min:number} & Dynamics;                      // min = 最輕時嘅比例
-  flow: {base:number} & Dynamics;                     // 每一筆中心最濃去到幾多（之後仍然受「不透明度」封頂）
-  tiltSpread:number;                                  // 斜筆時變闊幾多（Pencil 側鋒）
-  wet?: {pickup:number; dilution:number; persistence:number};  // 濕混色
+  tip:  {hardness:number; roundness:number; angle:number; followStroke:boolean};
+  grain:{texture:'none'|'paper'|'canvas'|'rough'; scale:number; depth:number; anchored:boolean};
+  stroke:{spacing:number; scatter:number; rotationJitter:number; sizeJitter:number; flowJitter:number};
+  size: {min:number; pressure:number; speed:number; tilt:number};
+  flow: {mode:'stroke'|'stamp'; base:number; pressure:number; speed:number; tilt:number};
+  solid:number;                                  // 重力填滿紋理凹位（鉛筆）
+  wet?: {pickup:number; refill:number};          // 濕混色
   defaults:{size:number; opacity:number};
 };
 ```
+
+- **size**：倍數 = lerp(1, min + (1−min)·√壓力, pressure) × (1 + speed·速度) × (1 + tilt·傾斜)
+- **flow**：(base + pressure·壓力) × (1 + speed·速度) × (1 + tilt·傾斜)
+  - `stroke` 模式：掃一次中心最濃去到 flow，間距唔同都會自動換算
+  - `stamp` 模式：flow 就係每個印章嘅 alpha，用喺實色墨水同 Smudge
+- **wet**：每個印章先落「帶住嘅色」，再吸 `pickup` 咁多底色，再補 `refill` 咁多筆刷色。Smudge = 只吸唔補
 
 - **不透明度**仍然係 UI 嗰條滑桿，作為一筆嘅上限（同階段 0 一樣）。
 - **流量**由 `flow` 加動態計算。
@@ -48,10 +46,9 @@ type BrushSpec = {
    - 冇紋理同冇旋轉：直接 `drawImage(tip)` 落 tile mask，比而家每粒點整一個漸變仲快。
    - 有紋理：喺一塊細 scratch canvas 畫 tip，再用 `destination-in` 乘紋理 pattern，最後畫落 tile mask。
 3. **之後全部唔變**：tile mask、預覽、Alpha 鎖定、橡皮擦、undo 快照，全部沿用而家嘅 code。
-4. **濕混色**：沿用階段 0.5 嘅分塊取色。
-   - 帶住嘅顏色 = 混合(帶住嘅色, 底色, pickup)，再同筆刷色按 dilution 混。
-   - Smudge 就係 `pickup` 高、筆刷色比例 0 嘅濕筆。
-   - 限制：取色讀嘅係落筆前嘅圖層，即係唔會溝到同一筆剛畫落去嘅顏色。同而家 Smudge 一樣。
+4. **濕混色**（只用喺 paint 類筆）：用分塊取色讀底色，規則見上面 `wet`。普通濕筆只會喺有顏料嘅地方吸色，空白紙唔會令顏料變淡。
+   - 限制：取色讀嘅係落筆前嘅圖層，即係唔會溝到同一筆剛畫落去嘅顏色。
+5. **Smudge** 唔用濕混色，沿用 GitHub `main` 嘅做法：將筆尖下面嘅 pixel 沿筆跡方向推移，唔使讀像素。
 
 ## 4. 內置筆刷重寫
 | 筆 | tip | grain | 重點設定 |
@@ -59,7 +56,7 @@ type BrushSpec = {
 | Pencil | round 硬 | paper，錨定，depth 0.75 | 大小同流量都受壓力，tiltSpread 2.2 |
 | Ink | round 硬 | none | 大小受壓力（min 0.28），流量 1 |
 | Soft Brush | soft 0 | none | 流量 0.15–0.55 跟壓力，大小少少受壓力 |
-| Smudge | soft | none | kind smudge，wet pickup 0.14 |
+| Smudge | soft | none | kind smudge：沿用 GitHub 版推動 pixel 嘅做法，只用筆刷嘅大小設定 |
 | Eraser | round 硬 | none | kind erase，大小固定 |
 
 驗收：用 `tests/brushes.html` 嘅壓力條，新舊並排對比，外觀要接近；Smudge 輸出要同而家一樣。
@@ -96,13 +93,18 @@ type BrushSpec = {
   - 新增 `tests/brush-editor.html`：spec 存取、migration。
 
 ## 8. 分段 commit
-1. **2a**：引擎加內置筆重寫，外觀對齊，UI 唔變。
-2. **2b**：散佈、旋轉、速度、濕混色，加 Charcoal 同 Wet Paint。
-3. **2c**：編輯介面、自訂筆刷儲存、preset migration。
+1. **2a**（已完成）：引擎支援全部參數；五支內置筆重寫，同舊版逐 pixel 一樣；UI 唔變。
+2. **2b**：加到 20 支內置筆，再加筆刷庫彈出清單（工具列只放最近用開嘅筆）。
+3. **2c**：筆刷編輯器、自訂筆刷儲存、preset migration。
 
 每段都 build 同 commit。
 
-## 9. 想你決定
+## 9. 已決定（照建議）
+- 20 支內置筆清單照建議
+- 匯入 PNG／`.brushset` 遲啲先做
+- 2a、2b、2c 每段停低俾你試
+
+## 9a. 原本嘅問題
 1. 要唔要加 **Charcoal** 同 **Wet Paint** 兩支示範筆？
 2. 自訂紋理只用**程式生成**嗰幾種，定要支援**匯入 PNG** 做筆形／紋理？
    - 匯入要用 IndexedDB 存圖，工作量大啲，建議遲啲先做。

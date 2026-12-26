@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Brush Engine Check</title>
+<style>
+  body{margin:0;padding:16px;font:14px/1.4 system-ui,sans-serif;background:#ddd;color:#111}
+  h1{font-size:18px;margin:0 0 8px}
+  canvas{display:block;max-width:100%;border-radius:6px;background:#fff}
+  #result{font-weight:600;white-space:pre-wrap}
+</style>
+</head>
+<body>
+<h1>Brush engine check</h1>
+<p>Demo brushes exercising every engine feature. Each row: light → heavy pressure, slow → fast.</p>
+<canvas id="demo" width="900" height="760"></canvas>
+<p id="result">Running…</p>
+<script type="module">
+import {Stroke} from '../src/surface.ts';
+import {builtInBrushes, registerBrush} from '../src/brush.ts';
+const frame = () => new Promise(requestAnimationFrame);
+const base = builtInBrushes.find(b=>b.id==='Ink');
+const spec = (id, o) => { const s = structuredClone(base); Object.assign(s,{id,name:id},o); registerBrush(s); return id; };
+const demos = [
+  ['Scatter + rotation (rough grain)', spec('t-charcoal',{grain:{texture:'rough',scale:1,depth:1,anchored:true},
+    stroke:{spacing:.08,scatter:.15,rotationJitter:1,sizeJitter:.3,flowJitter:.4}, tip:{hardness:1,roundness:.6,angle:0,followStroke:false},
+    flow:{mode:'stroke',base:.3,pressure:.6,speed:0,tilt:0}})],
+  ['Flat nib following the stroke', spec('t-flat',{tip:{hardness:1,roundness:.25,angle:0,followStroke:true}, size:{min:.5,pressure:1,speed:0,tilt:0}})],
+  ['Brush pen: thinner when fast', spec('t-brushpen',{size:{min:.1,pressure:1,speed:-.85,tilt:0}})],
+  ['Soft tip + canvas grain (scratch path)', spec('t-gouache',{tip:{hardness:.5,roundness:1,angle:0,followStroke:false},
+    grain:{texture:'canvas',scale:1,depth:.8,anchored:true}, flow:{mode:'stroke',base:.35,pressure:.5,speed:0,tilt:0}})],
+  ['Wet paint picking up the stripes', spec('t-wet',{tip:{hardness:.3,roundness:1,angle:0,followStroke:false},
+    flow:{mode:'stroke',base:.6,pressure:.3,speed:0,tilt:0}, wet:{pickup:.25,refill:.08}})],
+  ['Scatter spray (moving grain)', spec('t-spray',{tip:{hardness:.6,roundness:1,angle:0,followStroke:false},
+    grain:{texture:'paper',scale:2,depth:.7,anchored:false}, stroke:{spacing:.3,scatter:1.2,rotationJitter:0,sizeJitter:.8,flowJitter:.5},
+    size:{min:.1,pressure:0,speed:0,tilt:0}, flow:{mode:'stamp',base:.5,pressure:.4,speed:0,tilt:0}})],
+];
+const results = [];
+const demo = document.getElementById('demo'), d = demo.getContext('2d');
+for (let i=0;i<12;i++) { d.fillStyle = `hsl(${i*30},65%,60%)`; d.fillRect(i*75,4*125+10,75,110); }
+const layer = {id:'demo',name:'demo',visible:true,opacity:1,canvas:demo};
+const parent = document.createElement('div'); demo.replaceWith(parent); parent.append(demo);
+demos.forEach(([label,brush],row) => {
+  const y = 70+row*125;
+  // time step grows along the stroke so speed rises from slow to fast
+  let time = 0;
+  const pts = Array.from({length:181},(_,i)=>{ time += 14 - i*.07; return {x:40+i*4.6,y:y+Math.sin(i/16)*30,p:.08+.92*i/180,time}; });
+  try {
+    const s = new Stroke(layer,{brush,color:'#1d3c78',size:26,opacity:1,seed:7},pts[0],()=>{});
+    for (const p of pts.slice(1)) s.append(p);
+    s.finish(true);
+  } catch (e) { results.push(`FAIL: ${label}: ${e.message}`); }
+  d.fillStyle = '#900'; d.font = '13px system-ui'; d.fillText(label,12,y-38);
+});
+
+// Prediction rollback with randomness: same seed ⇒ identical committed pixels with and without prediction.
+async function render(withPrediction) {
+  const canvas = document.createElement('canvas'); canvas.width = 500; canvas.height = 200; document.body.append(canvas);
+  const l = {id:'p',name:'p',visible:true,opacity:1,canvas};
+  const pts = Array.from({length:41},(_,i)=>({x:30+i*10,y:100+Math.sin(i/5)*30,p:.7,time:i*8}));
+  const s = new Stroke(l,{brush:'t-charcoal',color:'#222',size:24,opacity:1,seed:42},pts[0],()=>{});
+  for (const p of pts.slice(1)) {
+    s.append(p);
+    if (withPrediction) s.predict([{x:p.x+30,y:p.y+20,p:.7,time:p.time+16},{x:p.x+50,y:p.y+30,p:.7,time:p.time+24}]);
+    await frame();
+  }
+  s.finish(true);
+  const data = canvas.getContext('2d').getImageData(0,0,500,200).data; canvas.remove(); return data;
+}
+const a = await render(false), b = await render(true);
+let diff = 0; for (let i=0;i<a.length;i++) if (a[i]!==b[i]) diff++;
+results.push(`Prediction with random brush: ${diff} committed values differ`);
+if (diff) results.push('FAIL: prediction changed the random sequence');
+
+const out = document.getElementById('result');
+const failed = results.some(r=>r.startsWith('FAIL'));
+out.textContent = (failed?'FAIL\n':'PASS\n')+results.join('\n');
+out.style.color = failed ? '#8b0000' : '#0b4d1e';
+document.body.dataset.done = failed ? 'fail' : 'pass';
+</script>
+</body>
+</html>
