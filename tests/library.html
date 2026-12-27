@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Brush Library Check</title>
+<style>
+  body{margin:0;padding:16px;font:14px/1.4 system-ui,sans-serif;background:#ddd;color:#111}
+  h1{font-size:18px;margin:0 0 8px} h2{font-size:15px;margin:18px 0 6px}
+  canvas{display:block;max-width:100%;border-radius:6px;background:#fff}
+  #result{font-weight:600;white-space:pre-wrap}
+  .textures{display:flex;gap:12px;flex-wrap:wrap} .textures figure{margin:0} .textures figcaption{font-size:12px}
+</style>
+</head>
+<body>
+<h1>Brush library check</h1>
+<p id="result">Running…</p>
+<h2>Every built-in brush: light → heavy pressure, slow → fast. Coloured stripes on the right show mixing, smudging and erasing.</h2>
+<canvas id="demo" width="960" height="1700"></canvas>
+<h2>Grain textures (2×)</h2>
+<div class="textures" id="textures"></div>
+<script type="module">
+import {Stroke} from '../src/surface.ts';
+import {builtInBrushes, grainTexture, grainSize} from '../src/brush.ts';
+const results = [];
+const rowHeight = 80;
+const demo = document.getElementById('demo'), d = demo.getContext('2d');
+const layer = {id:'demo',name:'demo',visible:true,opacity:1,canvas:demo};
+const parent = document.createElement('div'); demo.replaceWith(parent); parent.append(demo);
+// Stripes on the right of every row, inside the layer, so Smudge and the erasers have pixels to act on.
+builtInBrushes.forEach((_,row) => {
+  for (let i=0;i<8;i++) { d.fillStyle = `hsl(${i*45},65%,58%)`; d.fillRect(620+i*40,row*rowHeight+8,40,rowHeight-16); }
+});
+builtInBrushes.forEach((spec,row) => {
+  const y = row*rowHeight + rowHeight/2;
+  let time = 0;
+  const pts = Array.from({length:181},(_,i)=>{ time += 14 - i*.07; return {x:170+i*4.4,y:y+Math.sin(i/14)*14,p:.06+.94*i/180,time}; });
+  try {
+    const stroke = new Stroke(layer,{brush:spec.id,color:'#1d3c78',size:Math.min(spec.defaults.size,26),opacity:1,seed:7},pts[0],()=>{});
+    for (const p of pts.slice(1)) stroke.append(p);
+    stroke.finish(true);
+  } catch (error) { results.push(`FAIL: ${spec.name}: ${error.message}`); }
+  d.fillStyle = '#900'; d.font = '13px system-ui';
+  d.fillText(`${spec.name} · ${spec.group}`,10,y+4);
+});
+
+// The five original brushes, rendered alone, as a fingerprint to compare against stage 2a.
+async function fingerprint(id) {
+  const canvas = document.createElement('canvas'); canvas.width = 400; canvas.height = 160;
+  const c = canvas.getContext('2d');
+  for (let i=0;i<5;i++) { c.fillStyle = `hsl(${i*70},60%,55%)`; c.fillRect(i*80,0,80,160); }
+  const holder = document.createElement('div'); holder.append(canvas); document.body.append(holder);
+  const l = {id,name:id,visible:true,opacity:1,canvas};
+  const pts = Array.from({length:61},(_,i)=>({x:20+i*6,y:80+Math.sin(i/7)*40,p:.05+.95*i/60,tilt:(i%20)/40,time:i*9}));
+  const s = new Stroke(l,{brush:id,color:'#33507a',size:24,opacity:.9,seed:3},pts[0],()=>{});
+  for (const p of pts.slice(1)) s.append(p);
+  s.finish(true);
+  const data = c.getImageData(0,0,400,160).data;
+  holder.remove();
+  const hash = await crypto.subtle.digest('SHA-256',data);
+  return [...new Uint8Array(hash)].slice(0,8).map(b=>b.toString(16).padStart(2,'0')).join('');
+}
+const prints = [];
+for (const id of ['Pencil','Ink','Soft Brush','Smudge','Eraser']) prints.push(`${id}=${await fingerprint(id)}`);
+results.push('Fingerprints: '+prints.join(' '));
+if (builtInBrushes.length < 20) results.push(`FAIL: only ${builtInBrushes.length} built-in brushes`);
+if (new Set(builtInBrushes.map(b=>b.id)).size !== builtInBrushes.length) results.push('FAIL: duplicate brush ids');
+results.push(`${builtInBrushes.length} built-in brushes`);
+
+for (const texture of ['paper','canvas','rough']) {
+  const tile = grainTexture(texture);
+  const view = document.createElement('canvas'); view.width = view.height = grainSize*4;
+  const v = view.getContext('2d'); v.fillStyle = '#fff'; v.fillRect(0,0,view.width,view.height);
+  v.imageSmoothingEnabled = false;
+  // 2×2 tiles at 2× so seams would show.
+  for (const [x,y] of [[0,0],[1,0],[0,1],[1,1]]) {
+    const tinted = document.createElement('canvas'); tinted.width = tinted.height = grainSize;
+    const t = tinted.getContext('2d'); t.drawImage(tile,0,0); t.globalCompositeOperation = 'source-in'; t.fillStyle = '#222'; t.fillRect(0,0,grainSize,grainSize);
+    v.drawImage(tinted,x*grainSize*2,y*grainSize*2,grainSize*2,grainSize*2);
+  }
+  const figure = document.createElement('figure'); figure.append(view);
+  const caption = document.createElement('figcaption'); caption.textContent = texture; figure.append(caption);
+  document.getElementById('textures').append(figure);
+}
+
+const out = document.getElementById('result');
+const failed = results.some(r=>r.startsWith('FAIL'));
+out.textContent = (failed?'FAIL\n':'PASS\n')+results.join('\n');
+out.style.color = failed ? '#8b0000' : '#0b4d1e';
+document.body.dataset.done = failed ? 'fail' : 'pass';
+</script>
+</body>
+</html>

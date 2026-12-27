@@ -3,6 +3,7 @@ import {backup, flatten, importBackup, list, load, makeDrawing, makeLayer, makeC
 import {History} from './history';
 import {Surface, type Brush} from './surface';
 import {Editor, type EditorTool} from './editor';
+import {builtInBrushes, brushSpec, isBrush} from './brush';
 
 const get = <T extends HTMLElement = HTMLElement>(id:string) => document.getElementById(id) as T;
 const input = (id:string) => get<HTMLInputElement>(id);
@@ -20,7 +21,8 @@ let saveTimer = 0;
 let writes:Promise<void> = Promise.resolve();
 let noticeTimer = 0;
 let brush:Brush = 'Pencil';
-const sizes:Record<Brush,number> = {Pencil:8,Ink:15,'Soft Brush':46,Eraser:32,Smudge:42};
+const sizes:Record<Brush,number> = {};
+const sizeFor = (id:Brush) => sizes[id] ?? brushSpec(id).defaults.size;
 const icons:Record<Brush,string> = {
   Pencil:'M4 20l4.5-1 11-11-3.5-3.5-11 11L4 20Zm10-13.5 3.5 3.5M5 15.5l3.5 3.5',
   Ink:'M12 3c-2 4-6 8-6 12a6 6 0 0 0 12 0c0-4-4-8-6-12Zm-2 14c.4 1 1.2 1.5 2 1.5',
@@ -28,6 +30,17 @@ const icons:Record<Brush,string> = {
   Smudge:'M5 16c4-8 7 5 11-3 1-2 2-3 4-3M4 20c6-6 9 2 13-4M7 10l6-6 3 3-5 5',
   Eraser:'M7 19 3.5 15.5a2 2 0 0 1 0-2.8l8.7-8.2a2 2 0 0 1 2.8 0l4.5 4.3a2 2 0 0 1 0 2.8L12 19H7Zm1-10 8 7m-4 3h9',
 };
+// Brushes without their own icon use their library section's.
+const groupIcons:Record<string,string> = {
+  Sketching:icons.Pencil,
+  Inking:'M12 3l5 7-5 11-5-11 5-7Zm0 7v5',
+  Painting:icons['Soft Brush'],
+  Texture:[[6,6],[12,5],[18,7],[9,11.5],[15,12],[6,17],[12,18],[18,17]].map(([x,y])=>`M${x-1} ${y}a1 1 0 1 0 2 0a1 1 0 1 0-2 0`).join(''),
+};
+function iconFor(id:Brush) {
+  const spec = brushSpec(id);
+  return icons[id] ?? (spec.kind==='erase' ? icons.Eraser : spec.kind==='smudge' ? icons.Smudge : groupIcons[spec.group ?? ''] ?? icons.Ink);
+}
 
 function notice(message:string) {
   clearTimeout(noticeTimer);
@@ -102,8 +115,11 @@ function switchEditor(tool?:EditorTool) {
   for (const id of ['lasso','rectangle','sample','fill']) button(id).setAttribute('aria-pressed',String(id===tool));
   get('fill-settings').hidden=tool!=='fill';
   if (tool==='fill' && get('inspector').hidden && !compact.matches) inspector(true);
-  for (const node of get('brushes').querySelectorAll('button'))
-    node.setAttribute('aria-pressed',String(!tool && node.dataset.brush===brush));
+  markBrush();
+}
+function markBrush() {
+  for (const node of document.querySelectorAll<HTMLButtonElement>('button[data-brush]'))
+    node.setAttribute('aria-pressed',String(!editor.tool && node.dataset.brush===brush));
 }
 for (const id of ['lasso','rectangle','sample','fill'] as const) {
   button(id).onclick=()=>switchEditor(editor.tool===id ? undefined : id);
@@ -334,22 +350,99 @@ window.addEventListener('keydown',event=>{
   navigateHistory(key==='y'||event.shiftKey?'redo':'undo');
 });
 
+// The toolbar holds the most recently used brushes; the library popover holds them all.
+const recentLimit = 5;
+const recent = readPreference<unknown[]>('recent-brushes',[]).filter(isBrush).slice(0,recentLimit);
+for (const id of ['Pencil','Ink','Soft Brush','Smudge','Eraser']) if (recent.length < recentLimit && !recent.includes(id)) recent.push(id);
+function brushButton(id:Brush,labelled:boolean) {
+  const name = brushSpec(id).name;
+  const node = makeButton('',()=>chooseBrush(id));
+  node.dataset.brush = id;
+  node.title = name;
+  node.setAttribute('aria-label',name);
+  node.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${iconFor(id)}"/></svg>`;
+  const label = document.createElement('span');
+  label.textContent = name;
+  node.append(label);
+  if (labelled) node.className = 'library-brush';
+  return node;
+}
+const libraryToggle = makeButton('',()=>library.hidden ? openLibrary() : closeLibrary());
+libraryToggle.id = 'library-toggle';
+libraryToggle.className = 'icon';
+libraryToggle.title = 'Brush library';
+libraryToggle.setAttribute('aria-label','Brush library');
+libraryToggle.setAttribute('aria-haspopup','dialog');
+libraryToggle.setAttribute('aria-expanded','false');
+libraryToggle.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h4v14H4zM10 5h4v14h-4zM16.5 5.5l3.8 1-3.4 13-3.8-1"/></svg>';
+function renderBrushBar() {
+  get('brushes').replaceChildren(...recent.map(id=>brushButton(id,false)),libraryToggle);
+}
+const library = document.createElement('div');
+library.id = 'brush-library';
+library.hidden = true;
+library.setAttribute('role','dialog');
+library.setAttribute('aria-label','Brush library');
+document.body.append(library);
+function openLibrary() {
+  const groups = new Map<string,Brush[]>();
+  for (const spec of builtInBrushes) {
+    const group = spec.group ?? 'Other';
+    groups.set(group,[...(groups.get(group) ?? []),spec.id]);
+  }
+  library.replaceChildren(...[...groups].flatMap(([group,ids])=>{
+    const heading = document.createElement('h3');
+    heading.textContent = group;
+    const grid = document.createElement('div');
+    grid.className = 'library-grid';
+    grid.append(...ids.map(id=>brushButton(id,true)));
+    return [heading,grid];
+  }));
+  library.hidden = false;
+  libraryToggle.setAttribute('aria-expanded','true');
+  libraryToggle.setAttribute('aria-pressed','true');
+  placeLibrary();
+  markBrush();
+  library.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
+}
+function placeLibrary() {
+  if (library.hidden) return;
+  const anchor = libraryToggle.getBoundingClientRect();
+  const width = library.offsetWidth;
+  library.style.top = anchor.bottom+6+'px';
+  library.style.left = clamp(anchor.left+anchor.width/2-width/2,8,innerWidth-width-8)+'px';
+}
+function closeLibrary() {
+  library.hidden = true;
+  libraryToggle.setAttribute('aria-expanded','false');
+  libraryToggle.setAttribute('aria-pressed','false');
+}
+// A tap outside closes the library without drawing on the canvas.
+window.addEventListener('pointerdown',event=>{
+  if (library.hidden || library.contains(event.target as Node) || libraryToggle.contains(event.target as Node)) return;
+  closeLibrary();
+  if (get('stage').contains(event.target as Node)) { event.preventDefault(); event.stopPropagation(); }
+},true);
+window.addEventListener('keydown',event=>{if (event.key==='Escape' && !library.hidden) closeLibrary();});
+window.addEventListener('resize',placeLibrary);
+const clamp = (value:number,min:number,max:number) => Math.min(max,Math.max(min,value));
 function chooseBrush(next:Brush) {
+  if (!isBrush(next)) next = 'Pencil';
+  closeLibrary();
   switchEditor();
   sizes[brush] = input('size').valueAsNumber;
   brush = next;
-  input('size').value = String(sizes[brush]);
-  for (const node of get('brushes').querySelectorAll('button')) node.setAttribute('aria-pressed',String(node.dataset.brush===brush));
+  input('size').value = String(sizeFor(brush));
+  if (!recent.includes(brush)) {
+    recent.unshift(brush);
+    recent.length = Math.min(recent.length,recentLimit);
+    preference('recent-brushes',JSON.stringify(recent));
+    renderBrushBar();
+  }
+  markBrush();
   updateValues();
 }
-for (const name of Object.keys(icons) as Brush[]) {
-  const node = makeButton(name,()=>chooseBrush(name));
-  node.dataset.brush = name;
-  node.title = name;
-  node.setAttribute('aria-label',name);
-  node.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[name]}"/></svg><span>${name}</span>`;
-  get('brushes').append(node);
-}
+renderBrushBar();
 chooseBrush('Pencil');
 for (const [label,color] of Object.entries({Charcoal:'#282f2a',Moss:'#4c634b',Clay:'#ac503f',Indigo:'#394f85',Ochre:'#cf8f3e',White:'#ffffff'})) {
   const node = makeButton('',()=>input('color').value = color);

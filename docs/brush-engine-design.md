@@ -1,6 +1,6 @@
 # 階段 2 設計方案：紋理筆刷引擎
 
-狀態：**已確認，實作中**。2a 已完成，實際 type 以 `src/brush.ts` 為準
+狀態：**已確認，實作中**。2a、2b 已完成，實際 type 以 `src/brush.ts` 為準
 
 ## 1. 目標
 - 筆刷 = 「筆形圖（tip）× 紋理圖（grain）」印章。
@@ -13,6 +13,7 @@
 ```ts
 type BrushSpec = {
   id:string; name:string; version:1;
+  group?:string;                                 // 筆刷庫分類
   kind:'paint'|'erase'|'smudge';
   tip:  {hardness:number; roundness:number; angle:number; followStroke:boolean};
   grain:{texture:'none'|'paper'|'canvas'|'rough'; scale:number; depth:number; anchored:boolean};
@@ -29,7 +30,8 @@ type BrushSpec = {
 - **flow**：(base + pressure·壓力) × (1 + speed·速度) × (1 + tilt·傾斜)
   - `stroke` 模式：掃一次中心最濃去到 flow，間距唔同都會自動換算
   - `stamp` 模式：flow 就係每個印章嘅 alpha，用喺實色墨水同 Smudge
-- **wet**：每個印章先落「帶住嘅色」，再吸 `pickup` 咁多底色，再補 `refill` 咁多筆刷色。Smudge = 只吸唔補
+- **wet**：每個印章先吸 `pickup` 咁多底色（筆尖範圍取 5 點平均），再補 `refill` 咁多筆刷色，然後落「帶住嘅色」
+- **smudge 類**：`flow.base` 係推色強度，1 = 原本嘅 Smudge
 
 - **不透明度**仍然係 UI 嗰條滑桿，作為一筆嘅上限（同階段 0 一樣）。
 - **流量**由 `flow` 加動態計算。
@@ -48,7 +50,7 @@ type BrushSpec = {
 3. **之後全部唔變**：tile mask、預覽、Alpha 鎖定、橡皮擦、undo 快照，全部沿用而家嘅 code。
 4. **濕混色**（只用喺 paint 類筆）：用分塊取色讀底色，規則見上面 `wet`。普通濕筆只會喺有顏料嘅地方吸色，空白紙唔會令顏料變淡。
    - 限制：取色讀嘅係落筆前嘅圖層，即係唔會溝到同一筆剛畫落去嘅顏色。
-5. **Smudge** 唔用濕混色，沿用 GitHub `main` 嘅做法：將筆尖下面嘅 pixel 沿筆跡方向推移，唔使讀像素。
+5. **Smudge** 唔用濕混色，沿用 GitHub `main` 嘅做法：將筆尖下面嘅 pixel 沿筆跡方向推移，唔使讀像素。強度再乘 `flow.base`（Soft Blend 用 0.45）。
 
 ## 4. 內置筆刷重寫
 | 筆 | tip | grain | 重點設定 |
@@ -64,6 +66,23 @@ type BrushSpec = {
 建議**另外加兩支示範筆**，順便測試新功能：
 - **Charcoal**：rough 紋理、散佈、隨機旋轉。
 - **Wet Paint**：濕混色，筆刷色會同底色溝埋。
+
+### 2b 內置筆刷庫（21 支）
+原本五支嘅 id（`Pencil`、`Ink`、`Soft Brush`、`Smudge`、`Eraser`）唔變，舊 preset 照用，畫出嚟同 2a 逐 pixel 一樣；只係顯示名改咗。
+
+| 分類 | 筆 |
+|---|---|
+| Sketching | HB Pencil（`Pencil`）、6B Pencil、Mechanical Pencil、Charcoal |
+| Inking | Ink、Technical Pen、Brush Pen、Dry Ink |
+| Painting | Soft Airbrush（`Soft Brush`）、Hard Airbrush、Flat Brush、Gouache、Wet Watercolor、Marker |
+| Texture | Spray、Stipple、Canvas Texture |
+| Blend & Erase | Smudge、Soft Blend、Hard Eraser（`Eraser`）、Soft Eraser |
+
+- 工具列只放最近用開嘅 5 支筆（localStorage `recent-brushes`），最右係「Brush library」按鈕，彈出全部筆刷，按分類排。
+- 揀咗唔喺工具列嘅筆，會加去最左，最舊嗰支會被擠走；已經喺工具列嘅筆唔會調位，免得撳錯。
+- 撳彈出清單外面會收起，唔會喺畫布畫到嘢。
+- 畫布紋改成有起伏、粗幼唔一嘅平紋布，交疊位順滑過渡，唔再似磚紋。
+- 測試頁：`tests/library.html`（全部筆刷示範、紋理、原本五支筆嘅指紋）。
 
 ## 5. 筆刷編輯介面
 - Brush settings 加一個「Edit brush」按鈕，開一個對話框，用而家 Presets 嗰種 modal。
@@ -94,7 +113,7 @@ type BrushSpec = {
 
 ## 8. 分段 commit
 1. **2a**（已完成）：引擎支援全部參數；五支內置筆重寫，同舊版逐 pixel 一樣；UI 唔變。
-2. **2b**：加到 20 支內置筆，再加筆刷庫彈出清單（工具列只放最近用開嘅筆）。
+2. **2b**（已完成）：21 支內置筆，加筆刷庫彈出清單（工具列只放最近用開嘅筆）；畫布紋同濕混色調整。
 3. **2c**：筆刷編輯器、自訂筆刷儲存、preset migration。
 
 每段都 build 同 commit。

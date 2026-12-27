@@ -1,6 +1,7 @@
 import {ctx, makeCanvas, width, height, invalidate, type Layer, type Rect, type Dimensions} from './model';
 import {brushSpec, clamp, fadeColor, parseColor, softFalloff, softStops, stampAlpha, tintedGrain, tipProfile, type BrushSpec} from './brush';
-export type Brush = 'Pencil'|'Ink'|'Soft Brush'|'Eraser'|'Smudge';
+// A brush id from the registry in brush.ts.
+export type Brush = string;
 // seed: fixes the brush randomness (tests and replays); omitted = a fresh seed per stroke.
 export type Settings = {brush:Brush;color:string;size:number;opacity:number;stability?:number;pressure?:number;seed?:number};
 // tilt: 0 = Pencil upright, 1 = lying flat (side shading). time: event timestamp in ms.
@@ -136,7 +137,7 @@ export class Stroke {
       * (flow.speed ? Math.max(0,1+flow.speed*this.speed) : 1) * jitter(stroke.flowJitter);
     const spacing = spacingFor(settings,spec);
     const alpha = flow.mode === 'stroke' ? stampAlpha(density,radius,spacing,this.profile) : clamp(density,0,1);
-    const color = spec.wet ? this.wetColor(x,y) : settings.color;
+    const color = spec.wet ? this.wetColor(x,y,radius) : settings.color;
     const stops = tip.hardness < 1 ? spec.wet ? this.gradientStops(color) : this.stops ??= this.gradientStops(color) : undefined;
     // Heavy pressure presses paint into the grain valleys too.
     const solid = spec.solid ? stampAlpha(spec.solid*p*p*(1 - tilt),radius,spacing,this.profile) : 0;
@@ -207,21 +208,30 @@ export class Stroke {
     }
   }
 
-  // Wet mixing: deposit the carried colour, then pick up the colour underneath and reload.
-  private wetColor(x:number,y:number) {
+  // Wet mixing: pick up the colour under the tip, reload, then deposit the carried colour.
+  // Picking up first lets a stamp show the mix straight away; five samples across the tip
+  // keep the pickup steady over fine detail.
+  private wetColor(x:number,y:number,radius:number) {
     const {width,height} = this.layer.canvas;
     const wet = this.spec.wet!;
-    const sample = this.sample(clamp(Math.floor(x),0,width-1),clamp(Math.floor(y),0,height-1));
     const brush = parseColor(this.settings.color);
     brush[3] *= 255;
     this.carried ??= [...brush];
-    const [r,g,b,a] = this.carried;
-    const color = `rgba(${r},${g},${b},${a/255})`;
+    const reach = radius/2, under = [0,0,0];
+    let paint = 0;
+    for (const [dx,dy] of [[0,0],[reach,0],[-reach,0],[0,reach],[0,-reach]]) {
+      const sample = this.sample(clamp(Math.floor(x+dx),0,width-1),clamp(Math.floor(y+dy),0,height-1));
+      for (let i=0;i<3;i++) under[i] += sample[i]*sample[3];
+      paint += sample[3];
+    }
     // Paint only picks up colour where there is paint; empty paper does not thin it.
-    const pickup = wet.pickup*sample[3]/255;
-    for (let i=0;i<3;i++) this.carried[i] = this.carried[i]*(1-pickup)+sample[i]*pickup;
+    if (paint > 0) {
+      const pickup = wet.pickup*paint/(5*255);
+      for (let i=0;i<3;i++) this.carried[i] = this.carried[i]*(1-pickup)+under[i]/paint*pickup;
+    }
     if (wet.refill) for (let i=0;i<4;i++) this.carried[i] = this.carried[i]*(1-wet.refill)+brush[i]*wet.refill;
-    return color;
+    const [r,g,b,a] = this.carried.map(Math.round);
+    return `rgba(${r},${g},${b},${a/255})`;
   }
 
   private sample(x:number,y:number) {
@@ -269,7 +279,7 @@ export class Stroke {
     mask.clearRect(0,0,size,size);
     const gradient=mask.createRadialGradient(x-left,y-top,0,x-left,y-top,radius);
     const distance=Math.hypot(dx,dy);
-    const flow=this.settings.opacity*(1-Math.exp(-5*distance/(radius+1)))*(.55+.45*p);
+    const flow=this.settings.opacity*(1-Math.exp(-5*distance/(radius+1)))*(.55+.45*p)*this.spec.flow.base;
     gradient.addColorStop(0,`rgba(255,255,255,${flow})`);
     gradient.addColorStop(.45,`rgba(255,255,255,${flow*.85})`);
     gradient.addColorStop(1,transparentWhite);

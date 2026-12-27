@@ -64,3 +64,13 @@ button.icon svg,#brushes svg{width:22px;height:22px;fill:none;stroke:currentColo
   .rail .slot{height:clamp(40px,15dvh,75px)}
   .rail .slot input{width:clamp(40px,15dvh,75px)}
 }
+/* Brush library popover */
+#library-toggle{margin-inline-start:4px}
+#brush-library{position:fixed;z-index:5;width:min(420px,calc(100vw - 16px));max-height:min(70dvh,560px);overflow:auto;overscroll-behavior:contain;padding:10px 12px 12px;background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:0 10px 32px #000a}
+#brush-library h3{font-size:.72rem;font-weight:650;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:12px 6px 5px}
+#brush-library h3:first-child{margin-top:4px}
+.library-grid{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+.library-brush{display:flex;align-items:center;justify-content:flex-start;gap:9px;min-height:42px;padding:0 10px;text-align:left;background:transparent;border-color:transparent;overflow:hidden}
+.library-brush svg{width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
+.library-brush span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.library-brush[aria-pressed=true]{background:var(--accent);color:#202a1e}

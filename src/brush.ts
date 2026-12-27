@@ -4,6 +4,7 @@ import {ctx, makeCanvas} from './model';
 // turns a BrushSpec into stamps. See docs/brush-engine-design.md.
 export type BrushSpec = {
   id:string; name:string; version:1;
+  group?:string;                  // section in the brush library
   kind:'paint'|'erase'|'smudge';
   tip:{hardness:number;          // 1 = hard edge, 0 = airbrush falloff
        roundness:number;          // 1 = circle, smaller = flat nib
@@ -24,8 +25,9 @@ export type BrushSpec = {
   // mode 'stamp': flow is the alpha of each stamp (crisp ink, smudge).
   flow:{mode:'stroke'|'stamp'; base:number; pressure:number; speed:number; tilt:number};
   solid:number;                   // heavy pressure fills the grain valleys (pencil)
-  // Wet mixing: each stamp deposits the carried colour, then picks up `pickup` of the colour
-  // underneath and reloads `refill` of the brush colour.
+  // Wet mixing: each stamp picks up `pickup` of the colour underneath, reloads `refill` of the
+  // brush colour, then deposits the carried colour.
+  // Smudge brushes use flow.base as their strength (1 = the original Smudge).
   wet?:{pickup:number; refill:number};
   defaults:{size:number; opacity:number};
 };
@@ -43,28 +45,76 @@ const base = (id:string, overrides:Partial<BrushSpec>):BrushSpec => ({
   ...overrides,
 });
 
-// The five original brushes, reproduced on the engine (stage 1 look).
+type Tip = BrushSpec['tip'];
+const tip = (hardness:number,roundness = 1,angle = 0,followStroke = false):Tip => ({hardness,roundness,angle,followStroke});
+const stroke = (spacing:number,scatter = 0,rotationJitter = 0,sizeJitter = 0,flowJitter = 0) =>
+  ({spacing,scatter,rotationJitter,sizeJitter,flowJitter});
+const grain = (texture:Texture,depth:number,scale = 1,anchored = true) => ({texture,scale,depth,anchored});
+const size = (min:number,pressure = 1,speed = 0,tilt = 0) => ({min,pressure,speed,tilt});
+const flow = (mode:'stroke'|'stamp',base:number,pressure = 0,speed = 0,tilt = 0) => ({mode,base,pressure,speed,tilt});
+const defaults = (size:number) => ({size,opacity:1});
+
+// The built-in library. The ids of the five original brushes (Pencil, Ink, Soft Brush, Smudge,
+// Eraser) never change: saved presets refer to them, and they render exactly as in stage 1.
 export const builtInBrushes:BrushSpec[] = [
-  base('Pencil',{
-    grain:{texture:'paper',scale:1,depth:1,anchored:true},
-    size:{min:.28,pressure:1,speed:0,tilt:2.2},
-    flow:{mode:'stroke',base:.25,pressure:.65,speed:0,tilt:-.55},
-    solid:.6, defaults:{size:8,opacity:1},
-  }),
-  base('Ink',{defaults:{size:15,opacity:1}}),
-  base('Soft Brush',{
-    tip:{hardness:0,roundness:1,angle:0,followStroke:false},
-    flow:{mode:'stroke',base:.15,pressure:.4,speed:0,tilt:0},
-    defaults:{size:46,opacity:1},
-  }),
-  // Smudge pushes the pixels under the tip along the stroke (Stroke.smudge); only its size
-  // settings apply. Its strength comes from opacity and pressure.
-  base('Smudge',{kind:'smudge',tip:{hardness:0,roundness:1,angle:0,followStroke:false},defaults:{size:42,opacity:1}}),
-  base('Eraser',{kind:'erase',size:{min:1,pressure:0,speed:0,tilt:0},defaults:{size:32,opacity:1}}),
+  // Sketching
+  base('Pencil',{name:'HB Pencil',group:'Sketching',
+    grain:grain('paper',1), size:size(.28,1,0,2.2), flow:flow('stroke',.25,.65,0,-.55),
+    solid:.6, defaults:defaults(8)}),
+  base('6B Pencil',{group:'Sketching',
+    grain:grain('paper',1), size:size(.35,1,0,2.6), flow:flow('stroke',.45,.55,0,-.4),
+    solid:.9, defaults:defaults(14)}),
+  base('Mechanical Pencil',{group:'Sketching',
+    grain:grain('paper',.9,.7), stroke:stroke(.1), size:size(.7,.5), flow:flow('stroke',.3,.5),
+    solid:.4, defaults:defaults(4)}),
+  base('Charcoal',{group:'Sketching',
+    tip:tip(.8,.6), grain:grain('rough',1), stroke:stroke(.1,.08,1,.25,.3),
+    size:size(.4,1,0,1.5), flow:flow('stroke',.35,.55), solid:.5, defaults:defaults(22)}),
+  // Inking
+  base('Ink',{group:'Inking',defaults:defaults(15)}),
+  base('Technical Pen',{group:'Inking',stroke:stroke(.08),size:size(1,0),defaults:defaults(6)}),
+  base('Brush Pen',{group:'Inking',
+    tip:tip(.95), stroke:stroke(.06), size:size(.08,1,-.6), defaults:defaults(22)}),
+  base('Dry Ink',{group:'Inking',
+    grain:grain('rough',.85), stroke:stroke(.1), size:size(.3), flow:flow('stroke',.6,.35,-.4),
+    defaults:defaults(16)}),
+  // Painting
+  base('Soft Brush',{name:'Soft Airbrush',group:'Painting',
+    tip:tip(0), flow:flow('stroke',.15,.4), defaults:defaults(46)}),
+  base('Hard Airbrush',{group:'Painting',
+    tip:tip(.7), size:size(.8,.3), flow:flow('stroke',.2,.45), defaults:defaults(30)}),
+  base('Flat Brush',{group:'Painting',
+    tip:tip(.85,.3,90,true), grain:grain('canvas',.35), stroke:stroke(.08), size:size(.5),
+    flow:flow('stroke',.55,.4), defaults:defaults(30)}),
+  base('Gouache',{group:'Painting',
+    tip:tip(.6), grain:grain('canvas',.6), size:size(.6), flow:flow('stroke',.6,.35),
+    wet:{pickup:.35,refill:.25}, defaults:defaults(32)}),
+  base('Wet Watercolor',{group:'Painting',
+    tip:tip(.2), grain:grain('paper',.3), size:size(.6), flow:flow('stroke',.45,.35),
+    wet:{pickup:.55,refill:.06}, defaults:defaults(48)}),
+  base('Marker',{group:'Painting',
+    tip:tip(.9,.45,40), stroke:stroke(.05), size:size(1,0), flow:flow('stroke',.7), defaults:defaults(20)}),
+  // Texture
+  base('Spray',{group:'Texture',
+    tip:tip(.6), stroke:stroke(.25,3,0,.8,.5), size:size(.5,.5), flow:flow('stamp',.6,.3),
+    defaults:defaults(6)}),
+  base('Stipple',{group:'Texture',
+    stroke:stroke(1.5,1.5,0,.6), size:size(.4), defaults:defaults(6)}),
+  base('Canvas Texture',{group:'Texture',
+    tip:tip(.5), grain:grain('canvas',1,1.5), size:size(.7), flow:flow('stroke',.35,.5),
+    defaults:defaults(60)}),
+  // Blend and erase. Smudge pushes the pixels under the tip along the stroke (Stroke.smudge);
+  // only its size settings and flow.base apply.
+  base('Smudge',{group:'Blend & Erase',kind:'smudge',tip:tip(0),defaults:defaults(42)}),
+  base('Soft Blend',{group:'Blend & Erase',kind:'smudge',tip:tip(0),flow:flow('stamp',.45),defaults:defaults(60)}),
+  base('Eraser',{name:'Hard Eraser',group:'Blend & Erase',kind:'erase',size:size(1,0),defaults:defaults(32)}),
+  base('Soft Eraser',{group:'Blend & Erase',kind:'erase',
+    tip:tip(0), size:size(1,0), flow:flow('stroke',.2,.4), defaults:defaults(60)}),
 ];
 
 const registry = new Map(builtInBrushes.map(spec=>[spec.id,spec]));
 export function brushSpec(id:string):BrushSpec { return registry.get(id) ?? builtInBrushes[0]; }
+export function isBrush(id:unknown):id is string { return typeof id === 'string' && registry.has(id); }
 export function registerBrush(spec:BrushSpec) { registry.set(spec.id,spec); }
 
 export const clamp = (value:number,min:number,max:number) => Math.min(max,Math.max(min,value));
@@ -129,14 +179,24 @@ const generators:Record<Exclude<Texture,'none'>,()=>(x:number,y:number)=>number>
     const coarse = octave(32), fine = octave(64), finest = octave(128);
     return (x,y) => clamp((coarse(x,y)*.25 + fine(x,y)*.35 + finest(x,y)*.4 - .2)*1.8,.15,1);
   },
-  // Canvas: a woven cross-hatch with a little noise.
+  // Canvas: a plain weave. Threads wobble, vary in thickness and blend smoothly where they
+  // cross, so it reads as cloth rather than a grid of bricks.
   canvas:() => {
-    const noise = valueNoise(0x1234567)(64);
-    const period = grainSize/16;
+    const octave = valueNoise(0x1234567);
+    const wobble = octave(16), fine = octave(64), slub = octave(8);
+    const threads = 16, period = grainSize/threads;
+    const thickness = (index:number,salt:number) => {
+      let h = Math.imul(((index%threads)+threads)%threads ^ salt, 0x9e3779b1);
+      h ^= h >>> 15;
+      return .7 + .45*((h >>> 0) % 1000)/1000;
+    };
+    const profile = (t:number) => Math.sin(Math.PI*(t-Math.floor(t)))**.6;  // 0 between threads
     return (x,y) => {
-      const warp = Math.sin(x/period*Math.PI*2), weft = Math.sin(y/period*Math.PI*2);
-      const thread = (Math.floor(x/period)+Math.floor(y/period))%2 ? Math.abs(warp) : Math.abs(weft);
-      return clamp(.25 + .6*thread + .3*(noise(x,y)-.5),.1,1);
+      const u = x/period + (wobble(x,y)-.5)*.6, v = y/period + (wobble(y+37,x+11)-.5)*.6;
+      const warp = profile(u)*thickness(Math.floor(u),1), weft = profile(v)*thickness(Math.floor(v),2);
+      const over = .5 + .5*Math.tanh(3*Math.sin(Math.PI*u)*Math.sin(Math.PI*v));  // which thread is on top
+      const thread = warp*over + weft*(1-over);
+      return clamp(.18 + .72*thread + .25*(fine(x,y)-.5) + .3*(slub(x,y)-.5),.06,1);
     };
   },
   // Rough: coarse, high-contrast tooth for charcoal and dry media.
