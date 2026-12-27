@@ -65,7 +65,13 @@ button.icon svg,#brushes svg{width:22px;height:22px;fill:none;stroke:currentColo
   .rail .slot input{width:clamp(40px,15dvh,75px)}
 }
 /* Brush library popover */
-#library-toggle{margin-inline-start:4px}
+#brushes #brush-toggle{width:auto;max-width:190px;padding:0 12px 0 9px;gap:7px}
+#brushes #brush-toggle span{display:inline;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:.86rem;font-weight:600}
+#brushes #brush-toggle svg{flex:none;margin:0}
+.bar #files{width:auto;padding:0 13px 0 10px;gap:6px}
+.bar #files svg{margin:0}
+.bar #files span{font-size:.88rem;font-weight:650}
+@media(max-width:440px){#brushes #brush-toggle span,.bar #files span{display:none}#brushes #brush-toggle,.bar #files{padding:0;width:36px}}
 #brush-library{position:fixed;z-index:5;width:min(420px,calc(100vw - 16px));max-height:min(70dvh,560px);overflow:auto;overscroll-behavior:contain;padding:10px 12px 12px;background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:0 10px 32px #000a}
 #brush-library h3{font-size:.72rem;font-weight:650;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:12px 6px 5px}
 #brush-library h3:first-child{margin-top:4px}

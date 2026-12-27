@@ -119,7 +119,14 @@ function switchEditor(tool?:EditorTool) {
 }
 function markBrush() {
   for (const node of document.querySelectorAll<HTMLButtonElement>('button[data-brush]'))
-    node.setAttribute('aria-pressed',String(!editor.tool && node.dataset.brush===brush));
+    node.setAttribute('aria-pressed',String(node.dataset.brush===brush));
+  // The toolbar's only brush button: shows the current brush, lit while painting.
+  const name = brushSpec(brush).name;
+  brushToggle.title = `${name} · tap for the brush library`;
+  brushToggle.setAttribute('aria-label',`Brush: ${name}. Open brush library`);
+  brushToggle.setAttribute('aria-pressed',String(!editor.tool));
+  brushToggle.querySelector('path')!.setAttribute('d',iconFor(brush));
+  brushToggle.querySelector('span')!.textContent = name;
 }
 for (const id of ['lasso','rectangle','sample','fill'] as const) {
   button(id).onclick=()=>switchEditor(editor.tool===id ? undefined : id);
@@ -350,34 +357,28 @@ window.addEventListener('keydown',event=>{
   navigateHistory(key==='y'||event.shiftKey?'redo':'undo');
 });
 
-// The toolbar holds the most recently used brushes; the library popover holds them all.
-const recentLimit = 5;
-const recent = readPreference<unknown[]>('recent-brushes',[]).filter(isBrush).slice(0,recentLimit);
-for (const id of ['Pencil','Ink','Soft Brush','Smudge','Eraser']) if (recent.length < recentLimit && !recent.includes(id)) recent.push(id);
-function brushButton(id:Brush,labelled:boolean) {
+// The toolbar holds one button for the current brush; the library popover holds every brush.
+function brushButton(id:Brush) {
   const name = brushSpec(id).name;
   const node = makeButton('',()=>chooseBrush(id));
   node.dataset.brush = id;
-  node.title = name;
-  node.setAttribute('aria-label',name);
+  node.className = 'library-brush';
   node.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${iconFor(id)}"/></svg>`;
   const label = document.createElement('span');
   label.textContent = name;
   node.append(label);
-  if (labelled) node.className = 'library-brush';
   return node;
 }
-const libraryToggle = makeButton('',()=>library.hidden ? openLibrary() : closeLibrary());
-libraryToggle.id = 'library-toggle';
-libraryToggle.className = 'icon';
-libraryToggle.title = 'Brush library';
-libraryToggle.setAttribute('aria-label','Brush library');
-libraryToggle.setAttribute('aria-haspopup','dialog');
-libraryToggle.setAttribute('aria-expanded','false');
-libraryToggle.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h4v14H4zM10 5h4v14h-4zM16.5 5.5l3.8 1-3.4 13-3.8-1"/></svg>';
-function renderBrushBar() {
-  get('brushes').replaceChildren(...recent.map(id=>brushButton(id,false)),libraryToggle);
-}
+// While a selection or fill tool is active, the first tap returns to painting.
+const brushToggle = makeButton('',()=>{
+  if (editor.tool) { switchEditor(); return; }
+  if (library.hidden) openLibrary(); else closeLibrary();
+});
+brushToggle.id = 'brush-toggle';
+brushToggle.setAttribute('aria-haspopup','dialog');
+brushToggle.setAttribute('aria-expanded','false');
+brushToggle.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg><span></span>';
+get('brushes').replaceChildren(brushToggle);
 const library = document.createElement('div');
 library.id = 'brush-library';
 library.hidden = true;
@@ -395,31 +396,29 @@ function openLibrary() {
     heading.textContent = group;
     const grid = document.createElement('div');
     grid.className = 'library-grid';
-    grid.append(...ids.map(id=>brushButton(id,true)));
+    grid.append(...ids.map(id=>brushButton(id)));
     return [heading,grid];
   }));
   library.hidden = false;
-  libraryToggle.setAttribute('aria-expanded','true');
-  libraryToggle.setAttribute('aria-pressed','true');
+  brushToggle.setAttribute('aria-expanded','true');
   placeLibrary();
   markBrush();
   library.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
 }
 function placeLibrary() {
   if (library.hidden) return;
-  const anchor = libraryToggle.getBoundingClientRect();
+  const anchor = brushToggle.getBoundingClientRect();
   const width = library.offsetWidth;
   library.style.top = anchor.bottom+6+'px';
   library.style.left = clamp(anchor.left+anchor.width/2-width/2,8,innerWidth-width-8)+'px';
 }
 function closeLibrary() {
   library.hidden = true;
-  libraryToggle.setAttribute('aria-expanded','false');
-  libraryToggle.setAttribute('aria-pressed','false');
+  brushToggle.setAttribute('aria-expanded','false');
 }
 // A tap outside closes the library without drawing on the canvas.
 window.addEventListener('pointerdown',event=>{
-  if (library.hidden || library.contains(event.target as Node) || libraryToggle.contains(event.target as Node)) return;
+  if (library.hidden || library.contains(event.target as Node) || brushToggle.contains(event.target as Node)) return;
   closeLibrary();
   if (get('stage').contains(event.target as Node)) { event.preventDefault(); event.stopPropagation(); }
 },true);
@@ -433,16 +432,9 @@ function chooseBrush(next:Brush) {
   sizes[brush] = input('size').valueAsNumber;
   brush = next;
   input('size').value = String(sizeFor(brush));
-  if (!recent.includes(brush)) {
-    recent.unshift(brush);
-    recent.length = Math.min(recent.length,recentLimit);
-    preference('recent-brushes',JSON.stringify(recent));
-    renderBrushBar();
-  }
   markBrush();
   updateValues();
 }
-renderBrushBar();
 chooseBrush('Pencil');
 for (const [label,color] of Object.entries({Charcoal:'#282f2a',Moss:'#4c634b',Clay:'#ac503f',Indigo:'#394f85',Ochre:'#cf8f3e',White:'#ffffff'})) {
   const node = makeButton('',()=>input('color').value = color);
@@ -587,11 +579,34 @@ function download(blob:Blob,name:string) {
 }
 button('files').onclick = ()=>{
   if (!drawing || busy) return;
-  show('Export drawing');
+  show('Save drawing');
   const source = drawing;
   const name = source.name.replace(/[\\/:*?"<>|]/g,'_');
+  // Save image: the PNG is prepared as the dialog opens, so the tap can open the share sheet
+  // straight away (Safari only allows sharing directly from a tap). On iPad choose Save Image
+  // to put it in Photos; without sharing it downloads instead.
+  const saveImage = makeButton('Preparing image…',()=>{});
+  saveImage.className = 'accent';
+  saveImage.disabled = true;
+  const hint = document.createElement('p');
+  hint.className = 'layer-detail';
+  hint.textContent = 'Your drawing is also saved on this device automatically.';
+  void flatten(source).then(blob=>{
+    const file = new File([blob],name+'.png',{type:'image/png'});
+    const share = !!navigator.canShare?.({files:[file]});
+    saveImage.textContent = share ? 'Save image' : 'Download image';
+    if (share) hint.textContent = 'Choose “Save Image” to add it to Photos. Your drawing is also saved on this device automatically.';
+    saveImage.disabled = false;
+    saveImage.onclick = ()=>{
+      if (!share) { download(blob,file.name); return; }
+      void navigator.share({files:[file]}).catch(error=>{
+        if (error.name !== 'AbortError') fail(error);
+      });
+    };
+  }).catch(error=>{saveImage.textContent = 'Image could not be prepared';fail(error);});
+  content.append(saveImage,hint);
   const saveFile = async (kind:'png'|'paper-current')=>{
-    const controls = [...content.querySelectorAll('button')];
+    const controls = [...content.querySelectorAll('button')].filter(node=>node!==saveImage);
     controls.forEach(node=>node.disabled=true);
     try {
       const blob = await (kind==='png'?flatten(source):backup(source));
