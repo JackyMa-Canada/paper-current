@@ -18,7 +18,7 @@ export type BrushSpec = {
           scatter:number;         // random offset, in brush widths
           rotationJitter:number;  // 0…1 of a full turn
           sizeJitter:number; flowJitter:number};
-  // Size: multiplier = lerp(1, min + (1-min)·√pressure, pressure) · (1 + speed·v) · (1 + tilt·t)
+  // Size: multiplier = lerp(1, min + (1-min)·pressure, pressure) · (1 + speed·v) · (1 + tilt·t)
   size:{min:number; pressure:number; speed:number; tilt:number};
   // Flow: (base + pressure·p) · (1 + speed·v) · (1 + tilt·t).
   // mode 'stroke': flow is the density one pass reaches at the centre, whatever the spacing.
@@ -59,24 +59,24 @@ const defaults = (size:number) => ({size,opacity:1});
 export const builtInBrushes:BrushSpec[] = [
   // Sketching
   base('Pencil',{name:'HB Pencil',group:'Sketching',
-    grain:grain('paper',1), size:size(.28,1,0,2.2), flow:flow('stroke',.25,.65,0,-.55),
+    grain:grain('paper',1), size:size(.2,1,0,2.2), flow:flow('stroke',.25,.65,0,-.55),
     solid:.6, defaults:defaults(8)}),
   base('6B Pencil',{group:'Sketching',
-    grain:grain('paper',1), size:size(.35,1,0,2.6), flow:flow('stroke',.45,.55,0,-.4),
+    grain:grain('paper',1), size:size(.25,1,0,2.6), flow:flow('stroke',.45,.55,0,-.4),
     solid:.9, defaults:defaults(14)}),
   base('Mechanical Pencil',{group:'Sketching',
     grain:grain('paper',.9,.7), stroke:stroke(.1), size:size(.7,.5), flow:flow('stroke',.3,.5),
     solid:.4, defaults:defaults(4)}),
   base('Charcoal',{group:'Sketching',
     tip:tip(.8,.6), grain:grain('rough',1), stroke:stroke(.1,.08,1,.25,.3),
-    size:size(.4,1,0,1.5), flow:flow('stroke',.35,.55), solid:.5, defaults:defaults(22)}),
+    size:size(.3,1,0,1.5), flow:flow('stroke',.35,.55), solid:.5, defaults:defaults(22)}),
   // Inking
-  base('Ink',{group:'Inking',defaults:defaults(15)}),
+  base('Ink',{group:'Inking',size:size(.15),defaults:defaults(15)}),
   base('Technical Pen',{group:'Inking',stroke:stroke(.08),size:size(1,0),defaults:defaults(6)}),
   base('Brush Pen',{group:'Inking',
     tip:tip(.95), stroke:stroke(.06), size:size(.08,1,-.6), defaults:defaults(22)}),
   base('Dry Ink',{group:'Inking',
-    grain:grain('rough',.85), stroke:stroke(.1), size:size(.3), flow:flow('stroke',.6,.35,-.4),
+    grain:grain('rough',.85), stroke:stroke(.1), size:size(.2), flow:flow('stroke',.6,.35,-.4),
     defaults:defaults(16)}),
   // Painting
   base('Soft Brush',{name:'Soft Airbrush',group:'Painting',
@@ -84,13 +84,13 @@ export const builtInBrushes:BrushSpec[] = [
   base('Hard Airbrush',{group:'Painting',
     tip:tip(.7), size:size(.8,.3), flow:flow('stroke',.2,.45), defaults:defaults(30)}),
   base('Flat Brush',{group:'Painting',
-    tip:tip(.85,.3,90,true), grain:grain('canvas',.35), stroke:stroke(.08), size:size(.5),
+    tip:tip(.85,.3,90,true), grain:grain('canvas',.35), stroke:stroke(.08), size:size(.35),
     flow:flow('stroke',.55,.4), defaults:defaults(30)}),
   base('Gouache',{group:'Painting',
-    tip:tip(.6), grain:grain('canvas',.6), size:size(.6), flow:flow('stroke',.6,.35),
+    tip:tip(.6), grain:grain('canvas',.6), size:size(.45), flow:flow('stroke',.6,.35),
     wet:{pickup:.35,refill:.25}, defaults:defaults(32)}),
   base('Wet Watercolor',{group:'Painting',
-    tip:tip(.2), grain:grain('paper',.3), size:size(.6), flow:flow('stroke',.45,.35),
+    tip:tip(.2), grain:grain('paper',.3), size:size(.45), flow:flow('stroke',.45,.35),
     wet:{pickup:.55,refill:.06}, defaults:defaults(48)}),
   base('Marker',{group:'Painting',
     tip:tip(.9,.45,40), stroke:stroke(.05), size:size(1,0), flow:flow('stroke',.7), defaults:defaults(20)}),
@@ -101,7 +101,7 @@ export const builtInBrushes:BrushSpec[] = [
   base('Stipple',{group:'Texture',
     stroke:stroke(1.5,1.5,0,.6), size:size(.4), defaults:defaults(6)}),
   base('Canvas Texture',{group:'Texture',
-    tip:tip(.5), grain:grain('canvas',1,1.5), size:size(.7), flow:flow('stroke',.35,.5),
+    tip:tip(.5), grain:grain('canvas',1,1.5), size:size(.5), flow:flow('stroke',.35,.5),
     defaults:defaults(60)}),
   // Blend and erase. Smudge pushes the pixels under the tip along the stroke (Stroke.smudge);
   // only its size settings and flow.base apply.

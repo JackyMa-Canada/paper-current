@@ -100,7 +100,9 @@ export class Stroke {
   // Size from the brush's pressure curve, speed and tilt (tilted Pencil = side of the lead).
   private radius(p:number,tilt = 0) {
     const {size} = this.spec;
-    const pressured = size.min + (1-size.min)*Math.sqrt(p);
+    // Linear in pressure: Apple Pencil reports about 0.1–0.5 in normal use, and a square root
+    // squeezed that range so light and firm strokes looked almost the same.
+    const pressured = size.min + (1-size.min)*p;
     const sizePressure = size.pressure === 1 ? pressured : size.pressure === 0 ? 1 : 1+(pressured-1)*size.pressure;
     return this.settings.size * sizePressure * (size.speed ? Math.max(.05,1+size.speed*this.speed) : 1)
       * (1 + size.tilt*tilt) / 2;

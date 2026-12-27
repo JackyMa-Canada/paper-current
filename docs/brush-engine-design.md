@@ -26,7 +26,8 @@ type BrushSpec = {
 };
 ```
 
-- **size**：倍數 = lerp(1, min + (1−min)·√壓力, pressure) × (1 + speed·速度) × (1 + tilt·傾斜)
+- **size**：倍數 = lerp(1, min + (1−min)·壓力, pressure) × (1 + speed·速度) × (1 + tilt·傾斜)
+  - 2b 起改用線性：Apple Pencil 平時只報 0.1–0.5，用 √壓力 會令輕重分別唔明顯
 - **flow**：(base + pressure·壓力) × (1 + speed·速度) × (1 + tilt·傾斜)
   - `stroke` 模式：掃一次中心最濃去到 flow，間距唔同都會自動換算
   - `stamp` 模式：flow 就係每個印章嘅 alpha，用喺實色墨水同 Smudge
