@@ -8,7 +8,15 @@ const assets = new Set(shell.map(path => new URL(path, root).href));
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(cacheName);
-    await cache.addAll([...assets].map(url => new Request(url, {cache:'reload'})));
+    await Promise.all([...assets].map(async url => {
+      const response = await fetch(new Request(url, {cache:'reload'}));
+      if (!response.ok) throw new TypeError('Failed to cache ' + url);
+      // Cloudflare Pages redirects /index.html to /. Browsers reject a redirected response for a
+      // page load, so store a plain copy; otherwise every reload after install fails.
+      await cache.put(url, response.redirected
+        ? new Response(await response.blob(), {status:response.status, statusText:response.statusText, headers:response.headers})
+        : response);
+    }));
   })());
 });
 self.addEventListener('activate', event => {
