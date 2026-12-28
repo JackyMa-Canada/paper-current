@@ -659,7 +659,21 @@ async function init() {
 void init();
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   const showReady = ()=>{get('offline').hidden = !navigator.serviceWorker.controller;};
-  navigator.serviceWorker.addEventListener('controllerchange',showReady);
+  // A page that was already controlled is running the old version when a new one takes
+  // over: save, then reload once so it runs the new version. A first install needs no reload.
+  const updating = !!navigator.serviceWorker.controller;
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{
+    showReady();
+    if (!updating || reloading) return;
+    reloading = true;
+    finishLayerOpacity();
+    surface.settle();
+    flush().then(()=>location.reload(),()=>{
+      reloading = false;
+      notice('A new version is ready. Export a backup, then reload.');
+    });
+  });
   showReady();
   navigator.serviceWorker.register(new URL('./sw.js',document.baseURI))
     .catch(error=>{console.error(error);notice('Offline setup failed. Reload online to try again.');});
