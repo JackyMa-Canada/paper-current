@@ -6,6 +6,9 @@ const index = new URL('index.html', root).href;
 const assets = new Set(shell.map(path => new URL(path, root).href));
 
 self.addEventListener('install', event => {
+  // Take over as soon as the new version is cached, instead of waiting for every tab to
+  // close; the page reloads itself when this happens (see main.ts).
+  self.skipWaiting();
   event.waitUntil((async () => {
     const cache = await caches.open(cacheName);
     await Promise.all([...assets].map(async url => {
